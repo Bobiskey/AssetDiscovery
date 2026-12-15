@@ -1,0 +1,60 @@
+{
+    "Targets":  [
+
+                ],
+    "ExcludeTargets":  [
+
+                       ],
+    "SqlServer":  "localhost",
+    "Database":  "AssetInventory",
+    "SqlCredentialFile":  "",
+    "Threads":  128,
+    "MaxPerNetwork":  10,
+    "PingTimeoutMs":  1000,
+    "TcpTimeoutMs":  800,
+    "TcpPorts":  [
+                     21,
+                     22,
+                     23,
+                     25,
+                     53,
+                     80,
+                     135,
+                     139,
+                     443,
+                     445,
+                     515,
+                     554,
+                     631,
+                     3389,
+                     5985,
+                     8000,
+                     8080,
+                     8443,
+                     8834,
+                     9100
+                 ],
+    "EnableDns":  true,
+    "DnsServers":  [
+
+                   ],
+    "DnsTimeoutMs":  1500,
+    "HostTimeoutSec":  900,
+    "EnableSnmp":  true,
+    "SnmpCommunities":  [
+                            "public"
+                        ],
+    "SnmpTimeoutMs":  1500,
+    "EnableWmi":  true,
+    "WmiCredentialFile":  "",
+    "WmiTimeoutSec":  20,
+    "EnableSoftware":  true,
+    "EnablePowerEvents":  true,
+    "PowerEventDays":  30,
+    "EventTimeoutSec":  120,
+    "KeepHistoryDays":  730,
+    "OuiFile":  "oui.csv",
+    "LogFolder":  "Logs",
+    "CsvFolder":  "Exports",
+    "KeepLogDays":  30
+}
