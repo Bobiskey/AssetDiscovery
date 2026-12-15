@@ -71,6 +71,34 @@ Run the installer again at any time to change answers, or after moving the folde
 - **Review an unknown device from the command line:** `.\Set-DeviceReview.ps1 -IPAddress 192.168.1.23 -Status Approved -Notes "..."`
 - **Example queries:** `Reports.sql` has queries to run in SQL Server Management Studio.
 
+## Building a new install folder
+
+`Build-Package.ps1` makes a clean copy of Asset Discovery in a folder you choose, ready to copy to another machine and install there with `AssetDiscoveryInstall.ps1`:
+
+```powershell
+.\Build-Package.ps1 -Path D:\Packages\AssetDiscovery
+```
+
+You can run it from any copy, including one that is installed and in use. The new folder gets everything needed to run, and nothing specific to the copy it came from:
+
+- **Settings:** `config.json` keeps the tuning (ports, timeouts, what to scan), but has no networks, DNS servers, saved logins or ARP routers, and only the `public` SNMP community.
+- **Web site:** the connection string goes back to the default.
+- **Database:** the web site administrator becomes a placeholder that the installer fills in.
+- **Left out:** logs, exports, saved logins (`*.cred.xml`) and built reports.
+
+It then searches every file it copied. The build fails, saying which file, if any of these turn up:
+
+- the SNMP community names or DNS servers from this copy's settings
+- this computer's name or Windows domain, or the folder the copy is in
+- any line of an optional `sanitize-terms.txt` next to the script, for your own names and addresses (this file is never copied)
+
+| Parameter | Meaning |
+|---|---|
+| `-Path` | The folder to build in. It is created if needed, and must be outside the folder you run from. |
+| `-Force` | Build even if the folder holds other files, or has been installed from (it has a `Logs` folder). |
+
+A folder that already holds a package is refreshed without `-Force`.
+
 ## Making devices readable
 
 - **Windows machines:** the scan account must be a local administrator on them. Their firewall must allow WMI from this machine; the Group Policy rule "Windows Management Instrumentation (WMI-In)" is enough. If WinRM is enabled, it is used too.
