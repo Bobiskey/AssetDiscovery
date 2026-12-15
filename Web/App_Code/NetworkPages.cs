@@ -215,9 +215,35 @@ ORDER BY Device, SevOrder, Area, Issue;"), "Access point");
             if (chosen.Count == 0) { chosen.Add("New"); chosen.Add("Investigating"); }
             var lost = (post ? Request.Form["lost"] : Q("lost")) == "1";
             var canEdit = Can(Areas.Edit);
+            var canRescan = Can(Areas.Admin);
+
+            string error = null;
+            // Rescan: queue a fresh scan of one device (Manage access only). Invoke-ScanQueue.ps1 runs it within a minute.
+            if (post && Request.Form["action"] == "rescan")
+            {
+                int id;
+                if (!canRescan) { Response.StatusCode = 403; error = "Your account has not been given Manage access, so the rescan was not started."; }
+                else if (!FormTokenValid()) error = "The form had expired, so the rescan was not started. Please try again.";
+                else if (!int.TryParse(Request.Form["id"], out id)) error = "No device was chosen.";
+                else
+                {
+                    try
+                    {
+                        Db.Query("EXEC dbo.usp_RequestRescan @AssetId = @Id, @RequestedBy = @By", "@Id", id, "@By", UserName);
+                        Handled = true;
+                        Response.Redirect(ListUrl(chosen, lost) + "&rescan=" + id + "#d" + id, false);
+                        Context.ApplicationInstance.CompleteRequest();
+                        return;
+                    }
+                    catch (System.Data.SqlClient.SqlException ex)
+                    {
+                        error = ex.Number >= 50000 ? ex.Message : "The rescan could not be started (database error " + ex.Number + ").";
+                    }
+                }
+                post = false;   // not a review
+            }
 
             // Saving a review (Approve etc.): Device Edit only
-            string error = null;
             if (post)
             {
                 int id; var status = Request.Form["status"] ?? ""; var notes = (Request.Form["notes"] ?? "").Trim();
@@ -252,7 +278,13 @@ ORDER BY Device, SevOrder, Area, Issue;"), "Access point");
                 h.Append("<p class=\"msg good\">" + H.Enc(name) + (how == "New" ? " is back to New (review cleared)." : " marked " + H.Enc(how) + ".") +
                          (how == "Approved" || how == "Removed" ? " It is hidden from this list unless you tick " + H.Enc(how) + " above." : "") + "</p>");
             }
-            var token = canEdit ? FormToken() : null;
+            int rescanId;
+            if (int.TryParse(Q("rescan"), out rescanId))
+            {
+                var name = Convert.ToString(Db.Scalar("SELECT COALESCE(Hostname, IPAddress) FROM dbo.Asset WHERE AssetId = @Id", "@Id", rescanId));
+                h.Append("<p class=\"msg good\">Rescan of " + H.Enc(name) + " queued. It starts within a minute and usually takes one to three; reload this page to see the result.</p>");
+            }
+            var token = canEdit || canRescan ? FormToken() : null;
 
             var sum = Db.Query(@"SELECT
     SUM(CASE WHEN AccessState = N'Never identified' AND ReviewStatus NOT IN (N'Approved', N'Removed') THEN 1 ELSE 0 END) AS OpenUnknown,
@@ -275,8 +307,11 @@ FROM dbo.vw_UnknownDevices").Rows[0];
 
             var t = Db.Query(@"SELECT AssetId, IPAddress, AdditionalIPs, MACAddress, MacVendor, COALESCE(Hostname, DnsName) AS Name, GuessedType, DeviceTypeLocked,
                     OpenPorts, AccessState, WhyNotRead, CASE WHEN IsOnline = 1 THEN N'Online' ELSE N'Offline' END AS Status, FirstSeen, LastSeen,
-                    ReviewStatus, ReviewNotes, ReviewedBy, ReviewedAt
-                FROM dbo.vw_UnknownDevices
+                    ReviewStatus, ReviewNotes, ReviewedBy, ReviewedAt,
+                    sr.Status AS RescanStatus, sr.RequestedAt AS RescanAt, sr.RequestedBy AS RescanBy, sr.FinishedAt AS RescanDone, sr.Message AS RescanMessage
+                FROM dbo.vw_UnknownDevices AS u
+                OUTER APPLY (SELECT TOP (1) r.Status, r.RequestedAt, r.RequestedBy, r.FinishedAt, r.Message FROM dbo.ScanRequest AS r
+                             WHERE r.AssetId = u.AssetId ORDER BY r.RequestId DESC) AS sr
                 WHERE ReviewStatus IN (SELECT value FROM STRING_SPLIT(@Reviews, N'|')) AND (@Lost = 1 OR AccessState = N'Never identified')
                 ORDER BY CASE AccessState WHEN N'Never identified' THEN 1 ELSE 2 END, CASE ReviewStatus WHEN N'New' THEN 1 WHEN N'Investigating' THEN 2 ELSE 3 END,
                     TRY_CONVERT(INT, PARSENAME(IPAddress, 4)), TRY_CONVERT(INT, PARSENAME(IPAddress, 3)), TRY_CONVERT(INT, PARSENAME(IPAddress, 2)), TRY_CONVERT(INT, PARSENAME(IPAddress, 1))",
@@ -290,11 +325,13 @@ FROM dbo.vw_UnknownDevices").Rows[0];
                 {
                     var g = (string)r["AccessState"];
                     if (g != group) { group = g; h.Append("<tr class=\"group\"><td colspan=\"7\">" + H.Enc(g) + "</td></tr>"); }
-                    h.Append("<tr><td><b>" + H.Enc(r["IPAddress"]) + "</b>" + (H.IsNull(r["AdditionalIPs"]) ? "" : "<br>" + H.Enc(r["AdditionalIPs"])) + (H.IsNull(r["Name"]) ? "" : "<br><small>" + H.Enc(r["Name"]) + "</small>") + "</td>");
+                    h.Append("<tr id=\"d" + r["AssetId"] + "\"><td><b>" + H.Enc(r["IPAddress"]) + "</b>" + (H.IsNull(r["AdditionalIPs"]) ? "" : "<br>" + H.Enc(r["AdditionalIPs"])) + (H.IsNull(r["Name"]) ? "" : "<br><small>" + H.Enc(r["Name"]) + "</small>") + "</td>");
                     h.Append("<td>" + H.Or(r["MACAddress"], "No MAC (other subnet)") + (H.IsNull(r["MacVendor"]) ? "" : "<br><small>" + H.Enc(r["MacVendor"]) + "</small>") + "</td>");
                     h.Append("<td>" + H.Enc(r["GuessedType"]) + (Convert.ToBoolean(r["DeviceTypeLocked"]) ? "<br><small>(set by review)</small>" : "") + "</td>");
                     h.Append("<td>" + Ports(Convert.ToString(r["OpenPorts"])) + "</td><td>" + H.Enc(r["WhyNotRead"]) + "</td>");
-                    h.Append("<td>" + H.Status(r["Status"]) + "<br><small>First " + H.Date(r["FirstSeen"]) + "<br>Last " + H.Date(r["LastSeen"]) + "</small></td>");
+                    h.Append("<td>" + H.Status(r["Status"]) + "<br><small>First " + H.Date(r["FirstSeen"]) + "<br>Last " + H.Date(r["LastSeen"]) + "</small>");
+                    if (canRescan) h.Append(RescanCell(r, token, chosen, lost));
+                    h.Append("</td>");
                     h.Append("<td>" + H.Status(r["ReviewStatus"]) + (H.IsNull(r["ReviewNotes"]) ? "" : "<br>" + H.Enc(r["ReviewNotes"])) +
                              (H.IsNull(r["ReviewedBy"]) ? "" : "<br><small>" + H.Enc(r["ReviewedBy"]) + ", " + H.Day(r["ReviewedAt"]) + "</small>"));
                     if (canEdit) h.Append(ReviewForm(r, token, chosen, lost));
@@ -306,6 +343,29 @@ FROM dbo.vw_UnknownDevices").Rows[0];
                 ? "<p class=\"note\">Choose a status in a device's Review column, add a note if you like (what it is, where it is), and click Save. Approved means known and allowed; Removed means taken off the network. Both are then hidden from this list by default. New clears the review. Every review is recorded with who made it.</p>"
                 : "<p class=\"note\">Devices are approved here by people with Device Edit, or on " + H.Enc(Environment.MachineName) + " from " +
                   H.Enc(System.IO.Path.GetDirectoryName(System.Web.HttpRuntime.AppDomainAppPath.TrimEnd('\\'))) + ": <code>.\\Set-DeviceReview.ps1 -IPAddress &lt;ip&gt; -Status Investigating|Approved|Removed -Notes \"...\"</code></p>");
+            if (canRescan)
+                h.Append("<p class=\"note\">Rescan scans just that device again, for example after enabling SNMP or WMI on it. It starts within a minute, runs as the daily scan's account, and the result shows under the device. A device that can now be read leaves this list and appears in Asset Inventory.</p>");
+        }
+
+        // Under a device's Seen column, for Manage access: the last rescan and a Rescan button (none while one is waiting or running)
+        static string RescanCell(DataRow r, string token, List<string> chosen, bool lost)
+        {
+            var sb = new StringBuilder();
+            var st = Convert.ToString(r["RescanStatus"]);
+            var busy = st == "Queued" || st == "Running";
+            if (st == "Queued") sb.Append("<br><small class=\"rescan\">Rescan queued " + H.Date(r["RescanAt"]) + " by " + H.Enc(r["RescanBy"]) + "</small>");
+            else if (st == "Running") sb.Append("<br><small class=\"rescan\">Rescanning now (asked " + H.Date(r["RescanAt"]) + ")</small>");
+            else if (st == "Done" || st == "Failed")
+                sb.Append("<br><small class=\"rescan\">" + (st == "Failed" ? "Rescan failed " : "Rescanned ") + H.Date(r["RescanDone"]) + ": " + H.Enc(r["RescanMessage"]) + "</small>");
+            if (!busy)
+            {
+                sb.Append("<form class=\"rescan\" method=\"post\" action=\"Unknown.aspx\"><input type=\"hidden\" name=\"action\" value=\"rescan\">");
+                sb.Append("<input type=\"hidden\" name=\"token\" value=\"" + token + "\"><input type=\"hidden\" name=\"id\" value=\"" + r["AssetId"] + "\">");
+                foreach (var c in chosen) sb.Append("<input type=\"hidden\" name=\"review\" value=\"" + H.Attr(c) + "\">");
+                sb.Append("<input type=\"hidden\" name=\"lost\" value=\"" + (lost ? "1" : "0") + "\">");
+                sb.Append("<button type=\"submit\" class=\"secondary\" aria-label=\"Rescan " + H.Attr(r["IPAddress"]) + "\">Rescan</button></form>");
+            }
+            return sb.ToString();
         }
 
         // The review form in a device's Review cell: note, status (Approved first unless already approved), Save
@@ -369,7 +429,7 @@ FROM dbo.vw_UnknownDevices").Rows[0];
             if (error != null) h.Append("<p class=\"msg bad\">" + H.Enc(error) + "</p>");
 
             h.Append("<p>Give a Windows user or group (<code>DOMAIN\\name</code>) access to each area. Device Hardware also gives the Installed Software page. Activity and Uptime is opened from Device Hardware (by clicking a MAC address), so give it together with Device Hardware. Device Edit adds a pen to each device on the Asset Inventory page, to correct its make, model, serial number, firmware and asset tag; give it together with Asset Inventory. With Unknown Devices it also lets them approve devices on that page. ");
-            h.Append("Manage access lets them use this page. Changes apply within a minute.</p>");
+            h.Append("Manage access lets them use this page, and rescan devices on the Unknown Devices page. Changes apply within a minute.</p>");
 
             var rows = Db.Query("SELECT Account, Area, GrantedBy, GrantedAt FROM dbo.WebAccess ORDER BY Account");
             var accounts = new SortedDictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);

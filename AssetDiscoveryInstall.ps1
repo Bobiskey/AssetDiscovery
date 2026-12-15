@@ -42,6 +42,7 @@ $WebPath = Join-Path $Root 'Web'
 $AppPool = 'AssetDiscoveryWeb'
 $TaskScan = 'Asset Discovery - Daily scan'
 $TaskOui  = 'Asset Discovery - MAC vendor list'
+$TaskQueue = 'Asset Discovery - Rescan requests'
 $SqlExpressUrl = 'https://www.microsoft.com/sql-server/sql-server-downloads'
 
 $LogDir = Join-Path $Root 'Logs'
@@ -396,6 +397,7 @@ $sum = [ordered]@{
     'SQL Server'           = "$SqlServer, database $Database"
     'Daily scan'           = "$ScanTime every day, as $TaskAccount (task '$TaskScan')"
     'MAC vendor list'      = "updated every 4 weeks (task '$TaskOui')"
+    'Rescan requests'      = "checked every minute (task '$TaskQueue'), for the Rescan button on Unknown Devices"
     'Web site'             = "'$SiteName' on port $Port, Windows sign-in; administrator $SiteAdmin"
     'Web site reads SQL as' = $WebSqlLogin
     'Reports'              = $(if ($Reports) { "$ReportUrl, folder '$ReportFolder', reading SQL as $TaskAccount" } else { 'not added' })
@@ -443,7 +445,7 @@ try {
         Invoke-SqlText $conn "USE $db; ALTER ROLE db_datawriter ADD MEMBER $q; GRANT EXECUTE TO $q;"
         $q = Get-QuotedName $WebSqlLogin
         Invoke-SqlText $conn ("USE $db; GRANT INSERT, DELETE ON dbo.WebAccess TO $q; GRANT INSERT ON dbo.WebAccessLog TO $q; " +
-                              "GRANT EXECUTE ON dbo.usp_EditAsset TO $q; GRANT EXECUTE ON dbo.usp_SetDeviceReview TO $q;")
+                              "GRANT EXECUTE ON dbo.usp_EditAsset TO $q; GRANT EXECUTE ON dbo.usp_SetDeviceReview TO $q; GRANT EXECUTE ON dbo.usp_RequestRescan TO $q;")
         Write-Ok "$TaskAccount can read and write; $WebSqlLogin can read and save edits"
     } finally { $conn.Close() }
 
@@ -506,8 +508,15 @@ try {
     Register-ScheduledTask -TaskName $TaskOui -Description 'Updates the MAC vendor list (oui.csv) from the IEEE.' `
         -Action $oui -Trigger (New-ScheduledTaskTrigger -Weekly -WeeksInterval 4 -DaysOfWeek Sunday -At '06:00') -Settings $ouiSettings `
         -User $TaskAccount -Password $pw -Force | Out-Null
+    # Rescans asked for on the web site: checked every minute; ends at once when nothing is queued
+    $queue = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Root\Invoke-ScanQueue.ps1`"" -WorkingDirectory $Root
+    $queueSettings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 2) -StartWhenAvailable -MultipleInstances IgnoreNew
+    $queueTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes 1)
+    Register-ScheduledTask -TaskName $TaskQueue -Description 'Runs the device rescans asked for on the web site (Unknown Devices > Rescan).' `
+        -Action $queue -Trigger $queueTrigger -Settings $queueSettings -RunLevel Highest `
+        -User $TaskAccount -Password $pw -Force | Out-Null
     $pw = $null
-    Write-Ok "'$TaskScan' daily at $ScanTime; '$TaskOui' every 4 weeks; both as $TaskAccount"
+    Write-Ok "'$TaskScan' daily at $ScanTime; '$TaskOui' every 4 weeks; '$TaskQueue' every minute; all as $TaskAccount"
 } catch {
     Stop-Install "Installation failed at the step above: $($_.Exception.Message)"
 }

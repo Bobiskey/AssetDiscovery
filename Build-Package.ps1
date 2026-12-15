@@ -76,7 +76,7 @@ Write-Host "Building a clean install folder in $dest" -ForegroundColor Cyan
 foreach ($rel in 'Web', 'Reports', 'images') { $p = Join-Path $dest $rel; if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force } }
 
 # Scripts and data, as they are
-foreach ($rel in 'Invoke-AssetAudit.ps1', 'Set-DeviceReview.ps1', 'Update-OuiList.ps1', 'Build-Package.ps1', 'Reports.sql', 'oui.csv',
+foreach ($rel in 'Invoke-AssetAudit.ps1', 'Invoke-ScanQueue.ps1', 'Set-DeviceReview.ps1', 'Update-OuiList.ps1', 'Build-Package.ps1', 'Reports.sql', 'oui.csv',
                  'Reports\Build-Reports.ps1', 'Reports\Publish-Reports.ps1') {
     Copy-File (Join-Path $src $rel) $rel
 }

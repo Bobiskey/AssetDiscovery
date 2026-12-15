@@ -101,7 +101,7 @@ namespace AssetWeb
                 case Firewall: return "Firewall health, licences, services and VPN";
                 case Wifi: return "Wi-Fi access points and radios";
                 case Unknown: return "Devices that cannot be identified";
-                case Admin: return "Give people access to this site";
+                case Admin: return "Give people access to this site; rescan unknown devices";
                 default: return "";
             }
         }
@@ -305,7 +305,7 @@ namespace AssetWeb
             if (Handled) return;
             var sb = new StringBuilder();
             sb.Append("<!DOCTYPE html><html lang=\"en-GB\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">");
-            sb.Append("<title>" + H.Enc(PageTitle) + " - Asset Audit</title><link rel=\"stylesheet\" href=\"site.css?v=3\"><script src=\"site.js?v=3\" defer></script></head><body>");
+            sb.Append("<title>" + H.Enc(PageTitle) + " - Asset Audit</title><link rel=\"stylesheet\" href=\"site.css?v=4\"><script src=\"site.js?v=4\" defer></script></head><body>");
             sb.Append("<header><a class=\"brand\" href=\"Default.aspx\">Asset Audit</a><nav>");
             if (UserAreas != null && UserAreas.Count > 0)
             {

@@ -80,6 +80,9 @@ form.review { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; 
 form.review input[type=text] { min-width: 0; width: 100%; box-sizing: border-box; font-size: 13px; padding: 3px 6px; }
 form.review select { min-width: 0; font-size: 13px; padding: 3px 6px; }
 form.review button { padding: 3px 12px; font-size: 13px; }
+form.rescan { margin-top: 6px; }
+form.rescan button { padding: 3px 12px; font-size: 13px; background: #fff; color: var(--navy); }
+small.rescan { display: inline-block; margin-top: 4px; }
 .manual { text-decoration: underline dotted var(--muted); text-underline-offset: 3px; }
 
 /* Status colours */

@@ -1475,12 +1475,93 @@ BEGIN
 END;
 GO
 
-/* The web site's account may run the edit and review procedures (it has no other write access to devices) */
+/* Rescan requests: the web site queues a device here ("Rescan" on Unknown Devices); Invoke-ScanQueue.ps1, run every
+   minute by a scheduled task as the scan account, scans each queued address on its own and records the result. */
+IF OBJECT_ID(N'dbo.ScanRequest', N'U') IS NULL
+CREATE TABLE dbo.ScanRequest (
+    RequestId    INT IDENTITY(1,1) NOT NULL CONSTRAINT PK_ScanRequest PRIMARY KEY,
+    AssetId      INT            NOT NULL,
+    IPAddress    VARCHAR(45)    NOT NULL,
+    RequestedBy  NVARCHAR(256)  NOT NULL,
+    RequestedAt  DATETIME2(0)   NOT NULL CONSTRAINT DF_ScanRequest_RequestedAt DEFAULT SYSDATETIME(),
+    Status       NVARCHAR(20)   NOT NULL CONSTRAINT DF_ScanRequest_Status DEFAULT N'Queued',   -- Queued / Running / Done / Failed
+    StartedAt    DATETIME2(0)   NULL,
+    FinishedAt   DATETIME2(0)   NULL,
+    ScanId       INT            NULL,
+    Message      NVARCHAR(500)  NULL,
+    CONSTRAINT CK_ScanRequest_Status CHECK (Status IN (N'Queued', N'Running', N'Done', N'Failed'))
+);
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_ScanRequest_Asset' AND object_id = OBJECT_ID(N'dbo.ScanRequest'))
+    CREATE INDEX IX_ScanRequest_Asset ON dbo.ScanRequest (AssetId, RequestId DESC);
+GO
+
+/* Queues a rescan of one device (one request at a time per device). Returns the request. */
+CREATE OR ALTER PROCEDURE dbo.usp_RequestRescan
+    @AssetId     INT,
+    @RequestedBy NVARCHAR(256) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET @RequestedBy = ISNULL(NULLIF(LTRIM(RTRIM(@RequestedBy)), N''), ORIGINAL_LOGIN());
+    DECLARE @IP VARCHAR(45) = (SELECT IPAddress FROM dbo.Asset WHERE AssetId = @AssetId);
+    IF @IP IS NULL THROW 50001, N'That device was not found.', 1;
+
+    BEGIN TRANSACTION;
+    DECLARE @Id INT = (SELECT TOP (1) RequestId FROM dbo.ScanRequest WITH (UPDLOCK, HOLDLOCK)
+                       WHERE AssetId = @AssetId AND Status IN (N'Queued', N'Running') ORDER BY RequestId DESC);
+    IF @Id IS NULL
+    BEGIN
+        INSERT dbo.ScanRequest (AssetId, IPAddress, RequestedBy) VALUES (@AssetId, @IP, @RequestedBy);
+        SET @Id = SCOPE_IDENTITY();
+    END
+    COMMIT TRANSACTION;
+    SELECT RequestId, Status, RequestedAt FROM dbo.ScanRequest WHERE RequestId = @Id;
+END;
+GO
+
+/* For Invoke-ScanQueue.ps1: gives up on requests stuck running for 2 hours, then takes the queued ones. */
+CREATE OR ALTER PROCEDURE dbo.usp_TakeScanRequests
+AS
+BEGIN
+    SET NOCOUNT ON;
+    UPDATE dbo.ScanRequest SET Status = N'Failed', FinishedAt = SYSDATETIME(), Message = N'Did not finish within 2 hours'
+    WHERE Status = N'Running' AND StartedAt < DATEADD(HOUR, -2, SYSDATETIME());
+
+    UPDATE TOP (50) dbo.ScanRequest SET Status = N'Running', StartedAt = SYSDATETIME()
+    OUTPUT inserted.RequestId, inserted.AssetId, inserted.IPAddress
+    WHERE Status = N'Queued';
+END;
+GO
+
+/* For Invoke-ScanQueue.ps1: records how the requests went. With a scan ID, says whether each device answered. */
+CREATE OR ALTER PROCEDURE dbo.usp_FinishScanRequests
+    @RequestIds NVARCHAR(MAX),
+    @ScanId     INT = NULL,
+    @Failed     NVARCHAR(500) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    UPDATE r SET
+        FinishedAt = SYSDATETIME(),
+        ScanId     = @ScanId,
+        Status     = CASE WHEN @Failed IS NULL AND @ScanId IS NOT NULL THEN N'Done' ELSE N'Failed' END,
+        Message    = CASE WHEN @Failed IS NOT NULL OR @ScanId IS NULL THEN LEFT(ISNULL(@Failed, N'The scan did not start'), 500)
+                          WHEN a.LastScanId = @ScanId THEN N'Answered and was read again'
+                          ELSE N'Did not answer' END
+    FROM dbo.ScanRequest AS r
+    JOIN STRING_SPLIT(@RequestIds, N',') AS s ON TRY_CONVERT(INT, s.value) = r.RequestId
+    LEFT JOIN dbo.Asset AS a ON a.AssetId = r.AssetId;
+END;
+GO
+
+/* The web site's account may run the edit, review and rescan procedures (it has no other write access to devices) */
 IF USER_ID(N'IIS APPPOOL\AssetAuditWeb') IS NOT NULL
 BEGIN
     GRANT EXECUTE ON dbo.usp_EditAsset TO [IIS APPPOOL\AssetAuditWeb];
     IF OBJECT_ID(N'dbo.usp_SetDeviceReview', N'P') IS NOT NULL
         GRANT EXECUTE ON dbo.usp_SetDeviceReview TO [IIS APPPOOL\AssetAuditWeb];
+    GRANT EXECUTE ON dbo.usp_RequestRescan TO [IIS APPPOOL\AssetAuditWeb];
 END
 GO
 

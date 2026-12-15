@@ -59,12 +59,13 @@ To only run the checks: `.\AssetDiscoveryInstall.ps1 -CheckOnly`
 - **Permissions on this folder:** only administrators, SYSTEM and the scan account can read it. The Web folder can also be read by signed-in users, which IIS needs.
 - **The database**, with SQL logins:
   - The scan account can read and write.
-  - The web site can read, and save edits and reviews. It uses its own IIS account, or this computer's account if SQL is on another server.
+  - The web site can read, save edits and reviews, and queue rescans. It uses its own IIS account, or this computer's account if SQL is on another server.
 - **`config.json`** (the settings) and the web site's connection string.
 - **The IIS site:** its own application pool, Windows Authentication only, and a Windows Firewall rule for the port.
 - **Scheduled tasks:**
   - *Asset Discovery - Daily scan*
   - *Asset Discovery - MAC vendor list*, which updates the maker list every 4 weeks.
+  - *Asset Discovery - Rescan requests*, which runs every minute and scans any device someone has asked to rescan on the web site. It ends at once when nothing is queued.
 - **Optionally, the reports.** They read the database as the scan account.
 
 No passwords are saved in the folder. The scan account's password is held by Windows for the scheduled tasks, and, if reports are added, by the report server.
@@ -77,6 +78,7 @@ Run the installer again at any time to change answers, or after moving the folde
   - The site administrator sees every page and gives others access on the **Access** page.
   - Access is granted per area: Asset Inventory, Device Hardware, Activity and Uptime, Device Edit, Firewall, Wi-Fi, Unknown Devices and Manage access.
   - **Device Edit** lets people correct make, model, serial number, firmware and asset tag, and approve unknown devices.
+  - **Manage access** also adds a **Rescan** button to each device on Unknown Devices, for example after you enable SNMP or WMI on it. The scan of that device alone starts within a minute, as the scan account, and its result shows under the device.
 - **Logs:** each scan writes a log to `Logs` and a CSV of every device to `Exports`.
 - **Run a scan now:** start the *Asset Discovery - Daily scan* task, or run `.\Invoke-AssetAudit.ps1` in an administrator window.
 - **Scan a single address or a small range:** `.\Invoke-AssetAudit.ps1 -Targets 192.168.1.20`
