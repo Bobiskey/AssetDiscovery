@@ -8,6 +8,18 @@ Agentless network asset inventory for Windows networks. A daily scan finds every
 
 You see it on a web site (Windows sign-in, with per-area permissions) and, optionally, in paginated reports on SQL Server Reporting Services or Power BI Report Server.
 
+## Screenshots
+
+These show the web site with made-up example data.
+
+| | |
+|---|---|
+| ![Dashboard](images/1-home.png) Dashboard | ![Asset Inventory](images/2-asset-inventory.png) Asset Inventory |
+| ![Device Hardware](images/3-device-hardware.png) Device Hardware | ![Activity and Uptime](images/4-activity-uptime.png) Activity and Uptime |
+| ![Installed Software](images/5-installed-software.png) Installed Software | ![Firewall](images/6-firewall.png) Firewall |
+| ![Wi-Fi Access Points](images/7-wifi.png) Wi-Fi Access Points | ![Unknown Devices](images/8-unknown-devices.png) Unknown Devices |
+| ![Manage Access](images/9-manage-access.png) Manage Access | |
+
 ## Install
 
 1. Copy this folder to the machine that will run it, anywhere you like, for example `D:\AssetDiscovery`. Everything runs from this folder.
@@ -85,6 +97,7 @@ You can run it from any copy, including one that is installed and in use. The ne
 - **Web site:** the connection string goes back to the default.
 - **Database:** the web site administrator becomes a placeholder that the installer fills in.
 - **Left out:** logs, exports, saved logins (`*.cred.xml`) and built reports.
+- **Copied as they are:** the screenshots in `images`.
 
 It then searches every file it copied. The build fails, saying which file, if any of these turn up:
 

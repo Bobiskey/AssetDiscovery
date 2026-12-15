@@ -12,6 +12,7 @@
       - the web site's connection string goes back to the default (localhost, AssetInventory)
       - the web site administrator in Database.sql becomes a placeholder that the installer fills in
       - logs, exports, saved logins (*.cred.xml) and built reports (*.rdl) are left out
+      - the images folder (screenshots of the web site, made with made-up data) is copied as it is
     Then every copied file is searched, and the build fails, if it contains:
       - the SNMP community names or DNS servers from this copy's config.json
       - this computer's Windows domain or name, or the folder this copy is in
@@ -72,7 +73,7 @@ function Copy-File([string]$From, [string]$Rel) {
 }
 
 Write-Host "Building a clean install folder in $dest" -ForegroundColor Cyan
-foreach ($rel in 'Web', 'Reports') { $p = Join-Path $dest $rel; if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force } }
+foreach ($rel in 'Web', 'Reports', 'images') { $p = Join-Path $dest $rel; if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force } }
 
 # Scripts and data, as they are
 foreach ($rel in 'Invoke-AssetAudit.ps1', 'Set-DeviceReview.ps1', 'Update-OuiList.ps1', 'Build-Package.ps1', 'Reports.sql', 'oui.csv',
@@ -85,6 +86,15 @@ $docs = if ($fromDev) { Join-Path $src 'Package' } else { $src }
 foreach ($f in Get-ChildItem -LiteralPath $docs -File -Force | Where-Object { $_.Name -in 'AssetDiscoveryInstall.ps1', 'README.md', '.gitignore' -or $_.Name -like 'LICENSE*' }) {
     Copy-File $f.FullName $f.Name
 }
+
+# Screenshots of the web site (made with made-up data), shown in the README
+$imgSrc = Join-Path $docs 'images'
+$imageExt = '.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp'
+if (Test-Path -LiteralPath $imgSrc) {
+    foreach ($f in Get-ChildItem -LiteralPath $imgSrc -Recurse -File -Force | Where-Object { $imageExt -contains $_.Extension.ToLower() }) {
+        Copy-File $f.FullName ('images\' + $f.FullName.Substring($imgSrc.Length + 1))
+    }
+} else { Write-Warning "No images folder in $docs; the package will have no screenshots." }
 
 # Database: the web site administrator becomes a placeholder (already one in a downloaded copy)
 $sql = [IO.File]::ReadAllText((Join-Path $src 'Database.sql'))
@@ -138,7 +148,7 @@ if ($env:COMPUTERNAME.Length -ge 4) { Add-Term $env:COMPUTERNAME "this computer'
 Add-Term $srcFull "this folder's path ($srcFull)"
 
 $hits = @()
-foreach ($f in Get-ChildItem -LiteralPath $dest -Recurse -File -Force | Where-Object { $_.Name -ne 'oui.csv' -and $_.FullName -notmatch '\\\.git\\' }) {
+foreach ($f in Get-ChildItem -LiteralPath $dest -Recurse -File -Force | Where-Object { $_.Name -ne 'oui.csv' -and $_.FullName -notmatch '\\\.git\\' -and ($imageExt -notcontains $_.Extension.ToLower() -or $_.Extension -eq '.svg') }) {
     $text = [IO.File]::ReadAllText($f.FullName)
     $rel = $f.FullName.Substring($dest.Length + 1)
     foreach ($t in $terms) {
