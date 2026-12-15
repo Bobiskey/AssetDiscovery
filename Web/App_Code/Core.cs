@@ -97,11 +97,11 @@ namespace AssetWeb
                 case Inventory: return "Full asset register";
                 case Hardware: return "Hardware and installed software";
                 case Activity: return "When devices were on, off and logged on to";
-                case Edit: return "Correct make, model, serial, firmware and asset tag; approve unknown devices";
+                case Edit: return "Correct make, model, serial, firmware and asset tag; delete devices; approve and rescan unknown devices";
                 case Firewall: return "Firewall health, licences, services and VPN";
                 case Wifi: return "Wi-Fi access points and radios";
                 case Unknown: return "Devices that cannot be identified";
-                case Admin: return "Give people access to this site; rescan unknown devices";
+                case Admin: return "Give people access to this site, and change the scan settings";
                 default: return "";
             }
         }
@@ -305,7 +305,7 @@ namespace AssetWeb
             if (Handled) return;
             var sb = new StringBuilder();
             sb.Append("<!DOCTYPE html><html lang=\"en-GB\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">");
-            sb.Append("<title>" + H.Enc(PageTitle) + " - Asset Audit</title><link rel=\"stylesheet\" href=\"site.css?v=4\"><script src=\"site.js?v=4\" defer></script></head><body>");
+            sb.Append("<title>" + H.Enc(PageTitle) + " - Asset Audit</title><link rel=\"icon\" href=\"favicon.ico\" sizes=\"16x16 32x32 48x48\"><link rel=\"icon\" href=\"favicon.svg\" type=\"image/svg+xml\"><link rel=\"stylesheet\" href=\"site.css?v=6\"><script src=\"site.js?v=6\" defer></script></head><body>");
             sb.Append("<header><a class=\"brand\" href=\"Default.aspx\">Asset Audit</a><nav>");
             if (UserAreas != null && UserAreas.Count > 0)
             {
@@ -316,6 +316,7 @@ namespace AssetWeb
                 sb.Append(NavLink("Wifi.aspx", "Wi-Fi", Areas.Wifi));
                 sb.Append(NavLink("Unknown.aspx", "Unknown Devices", Areas.Unknown));
                 sb.Append(NavLink("Access.aspx", "Access", Areas.Admin));
+                sb.Append(NavLink("Settings.aspx", "Settings", Areas.Admin));
             }
             sb.Append("</nav><span class=\"who\">" + H.Enc(UserName) + "</span></header><main>");
             sb.Append("<h1>" + H.Enc(PageTitle) + "</h1>");

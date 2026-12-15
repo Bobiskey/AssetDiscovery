@@ -461,8 +461,8 @@ try {
         $q = Get-QuotedName $TaskAccount
         Invoke-SqlText $conn "USE $db; ALTER ROLE db_datawriter ADD MEMBER $q; ALTER ROLE db_backupoperator ADD MEMBER $q; GRANT EXECUTE TO $q;"
         $q = Get-QuotedName $WebSqlLogin
-        Invoke-SqlText $conn ("USE $db; GRANT INSERT, DELETE ON dbo.WebAccess TO $q; GRANT INSERT ON dbo.WebAccessLog TO $q; " +
-                              "GRANT EXECUTE ON dbo.usp_EditAsset TO $q; GRANT EXECUTE ON dbo.usp_SetDeviceReview TO $q; GRANT EXECUTE ON dbo.usp_RequestRescan TO $q;")
+        Invoke-SqlText $conn ("USE $db; GRANT INSERT, DELETE ON dbo.WebAccess TO $q; GRANT INSERT ON dbo.WebAccessLog TO $q; GRANT INSERT ON dbo.ConfigChange TO $q; " +
+                              "GRANT EXECUTE ON dbo.usp_EditAsset TO $q; GRANT EXECUTE ON dbo.usp_SetDeviceReview TO $q; GRANT EXECUTE ON dbo.usp_RequestRescan TO $q; GRANT EXECUTE ON dbo.usp_DeleteAsset TO $q; GRANT EXECUTE ON dbo.usp_DeleteMonitor TO $q;")
         Write-Ok "$TaskAccount can read, write and back up; $WebSqlLogin can read and save edits"
 
         # 4.3b Backup folder: SQL Server writes the backup files itself, so its service account needs Modify there
@@ -521,6 +521,9 @@ try {
     Set-WebConfigurationProperty -PSPath 'IIS:\' -Location $SiteName -Filter 'system.webServer/security/authentication/windowsAuthentication' -Name enabled -Value $true
     & icacls.exe "$WebPath" /grant '*S-1-5-11:(OI)(CI)RX' "IIS APPPOOL\$($AppPool):(OI)(CI)RX" /Q | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "icacls could not give the web site read access to $WebPath." }
+    # The Scan Settings page (Manage access only) reads and saves config.json; nothing else outside Web
+    & icacls.exe "$Root\config.json" /grant "IIS APPPOOL\$($AppPool):(R,W)" /Q | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "icacls could not give the web site access to $Root\config.json." }
     $ruleName = "Asset Discovery web site (TCP $Port)"
     if (-not (Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue)) {
         New-NetFirewallRule -DisplayName $ruleName -Direction Inbound -Protocol TCP -LocalPort $Port -Profile Domain, Private -Action Allow | Out-Null

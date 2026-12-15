@@ -66,6 +66,7 @@ FROM dbo.Asset;").Rows[0];
                                 new[] { Areas.Wifi, "Wifi.aspx" }, new[] { Areas.Unknown, "Unknown.aspx" }, new[] { Areas.Admin, "Access.aspx" } };
             foreach (var p in pages)
                 if (Can(p[0])) h.Append("<a class=\"card\" href=\"" + p[1] + "\"><b>" + H.Enc(Areas.Label(p[0])) + "</b><span>" + H.Enc(Areas.Description(p[0])) + "</span></a>");
+            if (Can(Areas.Admin)) h.Append("<a class=\"card\" href=\"Settings.aspx\"><b>Scan Settings</b><span>Networks, ports, timings and how long data is kept (config.json)</span></a>");
             h.Append("</div>");
         }
 
@@ -120,7 +121,7 @@ WITH Inv AS (
            a.OSArchitecture, a.IPAddress, a.AdditionalIPs, a.MACAddress, a.AssetTag, a.Location, a.AssignedTo,
            COALESCE(a.LoggedOnUser, a.LastLoggedOnUser) AS UserName,
            CASE WHEN a.IsOnline = 1 THEN N'Online' ELSE N'Offline' END AS Status, a.FirstSeen, a.LastSeen,
-           a.Manufacturer AS RawMake, a.MacVendor, a.ManualFields
+           a.Manufacturer AS RawMake, a.MacVendor, a.ManualFields, CAST(NULL AS INT) AS MonitorId
     FROM dbo.Asset AS a
     UNION ALL
     SELECT a.AssetId, N'On ' + ISNULL(a.Hostname, a.IPAddress),
@@ -128,7 +129,7 @@ WITH Inv AS (
                   CASE WHEN m.ManufactureYear IS NOT NULL THEN CONCAT(N'made ', m.ManufactureYear) END), N''),
            N'Monitor', m.Manufacturer, m.Model, m.SerialNumber, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
            CASE WHEN m.IsPresent = 1 THEN N'Connected' ELSE N'Not connected' END, m.FirstSeen, m.LastSeen,
-           NULL, NULL, NULL
+           NULL, NULL, NULL, m.MonitorId
     FROM dbo.AssetMonitor AS m JOIN dbo.Asset AS a ON a.AssetId = m.AssetId
     WHERE ISNULL(m.IsInternal, 0) = 0
 )
@@ -148,6 +149,35 @@ ORDER BY DeviceType, Device, Model;";
         const string PenIcon = "<svg viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path d=\"M11.7 1.3a1 1 0 0 1 1.4 0l1.6 1.6a1 1 0 0 1 0 1.4L5.4 13.6 1.5 14.5l.9-3.9z M10.3 2.7l3 3\"/></svg>";
         const string SaveIcon = "<svg viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path d=\"M2 1.5h9.5L14.5 4.5V14.5H1.5V1.5z M4.5 1.5v4h6v-4 M4 14.5v-5h8v5\"/></svg>";
         const string CancelIcon = "<svg viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path d=\"M3.5 3.5l9 9 M12.5 3.5l-9 9\"/></svg>";
+        const string BinIcon = "<svg viewBox=\"0 0 16 16\" aria-hidden=\"true\"><path d=\"M2 4h12 M6 4V2.5h4V4 M3.5 4l.8 10h7.4l.8-10 M6.5 6.5v5 M9.5 6.5v5\"/></svg>";
+
+        // The filters to go back to after a change
+        string BackTo()
+        {
+            return "Inventory.aspx?type=" + H.Url(Request.Form["type"]) + "&status=" + H.Url(Filters.NormaliseStatus(Request.Form["status"] ?? "")) +
+                   "&q=" + H.Url(Request.Form["q"]);
+        }
+
+        // Deletes a device (form field "delete") or a monitor ("deletemon"). Returns the address to go back to, or null with a message in error.
+        string DeleteDevice(out string error)
+        {
+            error = null;
+            int id;
+            var monitor = Request.Form["deletemon"] != null;
+            if (!int.TryParse(monitor ? Request.Form["deletemon"] : Request.Form["delete"], out id)) { error = "Nothing was chosen to delete."; return null; }
+            try
+            {
+                var t = monitor
+                    ? Db.Query("EXEC dbo.usp_DeleteMonitor @MonitorId = @Id, @DeletedBy = @By", "@Id", id, "@By", UserName)
+                    : Db.Query("EXEC dbo.usp_DeleteAsset @AssetId = @Id, @DeletedBy = @By", "@Id", id, "@By", UserName);
+                return BackTo() + "&deleted=" + t.Rows[0]["DeletedId"];
+            }
+            catch (System.Data.SqlClient.SqlException ex)
+            {
+                error = ex.Number >= 50000 ? ex.Message : "It could not be deleted (database error " + ex.Number + ").";
+                return null;
+            }
+        }
 
         // Saves a Device Edit form. Returns the address to go back to, or null with a message for the user in error.
         string SaveEdit(out string error)
@@ -166,8 +196,7 @@ ORDER BY DeviceType, Device, Model;";
             {
                 var changed = Db.Query("EXEC dbo.usp_EditAsset @AssetId = @AssetId, @Manufacturer = @Manufacturer, @Model = @Model, @SerialNumber = @SerialNumber, " +
                                        "@BiosVersion = @BiosVersion, @AssetTag = @AssetTag, @EditedBy = @EditedBy", args.ToArray());
-                return "Inventory.aspx?type=" + H.Url(Request.Form["type"]) + "&status=" + H.Url(Filters.NormaliseStatus(Request.Form["status"] ?? "")) +
-                       "&q=" + H.Url(Request.Form["q"]) + "&saved=" + id + "&n=" + changed.Rows.Count + "#a" + id;
+                return BackTo() + "&saved=" + id + "&n=" + changed.Rows.Count + "#a" + id;
             }
             catch (System.Data.SqlClient.SqlException ex)
             {
@@ -182,11 +211,12 @@ ORDER BY DeviceType, Device, Model;";
             string editError = null;
             if (Request.HttpMethod == "POST")
             {
-                if (!canEdit) { Response.StatusCode = 403; editError = "Your account has not been given Device Edit, so the change was not saved."; }
-                else if (!FormTokenValid()) editError = "The form had expired, so the change was not saved. Please try again.";
+                var deleting = Request.Form["delete"] != null || Request.Form["deletemon"] != null;
+                if (!canEdit) { Response.StatusCode = 403; editError = "Your account has not been given Device Edit, so " + (deleting ? "nothing was deleted." : "the change was not saved."); }
+                else if (!FormTokenValid()) editError = "The form had expired, so " + (deleting ? "nothing was deleted." : "the change was not saved.") + " Please try again.";
                 else
                 {
-                    var back = SaveEdit(out editError);
+                    var back = deleting ? DeleteDevice(out editError) : SaveEdit(out editError);
                     if (back != null)
                     {
                         Handled = true;
@@ -218,6 +248,19 @@ ORDER BY DeviceType, Device, Model;";
                 h.Append("<p class=\"msg good\">" + (n == 0 ? "No changes to save for " + H.Enc(name) + "." :
                          "Saved " + n + (n == 1 ? " change" : " changes") + " to " + H.Enc(name) + ".") + "</p>");
             }
+            int deletedId;
+            if (int.TryParse(Q("deleted"), out deletedId))
+            {
+                var d = Db.Query("SELECT Device, WasOnline, MonitorId FROM dbo.AssetDeleted WHERE DeletedId = @Id", "@Id", deletedId);
+                if (d.Rows.Count == 1)
+                {
+                    var wasOn = !H.IsNull(d.Rows[0]["WasOnline"]) && Convert.ToBoolean(d.Rows[0]["WasOnline"]);
+                    var isMon = !H.IsNull(d.Rows[0]["MonitorId"]);
+                    h.Append("<p class=\"msg good\">Deleted " + H.Enc(d.Rows[0]["Device"]) + (isMon ? "." : " and everything recorded about it.") +
+                             (!wasOn ? "" : isMon ? " It was connected at the last scan, so it comes back if it is still plugged in when that computer is next scanned."
+                                                  : " It was online at the last scan, so it will come back as a new device if a scan finds it again.") + "</p>");
+                }
+            }
             h.Append("<p class=\"count\">" + t.Rows.Count + " items</p>");
             if (t.Rows.Count == 0) { h.Append("<p>No devices match.</p>"); return; }
 
@@ -227,6 +270,10 @@ ORDER BY DeviceType, Device, Model;";
                 h.Append("<form id=\"fedit\" method=\"post\" action=\"Inventory.aspx\"><input type=\"hidden\" name=\"token\" value=\"" + FormToken() + "\">");
                 h.Append("<input type=\"hidden\" name=\"id\" value=\"\"><input type=\"hidden\" name=\"type\" value=\"" + H.Attr(type) + "\">");
                 h.Append("<input type=\"hidden\" name=\"status\" value=\"" + H.Attr(status) + "\"><input type=\"hidden\" name=\"q\" value=\"" + H.Attr(search) + "\"></form>");
+                // Delete: each row's bin button sends this form with the device's ID (after a confirm, site.js)
+                h.Append("<form id=\"fdel\" method=\"post\" action=\"Inventory.aspx\"><input type=\"hidden\" name=\"token\" value=\"" + FormToken() + "\">");
+                h.Append("<input type=\"hidden\" name=\"type\" value=\"" + H.Attr(type) + "\"><input type=\"hidden\" name=\"status\" value=\"" + H.Attr(status) + "\">");
+                h.Append("<input type=\"hidden\" name=\"q\" value=\"" + H.Attr(search) + "\"></form>");
             }
             var cols = canEdit ? 11 : 10;
             h.Append("<div class=\"scroll\"><table class=\"inv\"><thead><tr><th>Device</th><th>Make</th><th>Model</th><th>Serial number</th><th>Firmware / BIOS</th><th>Operating system</th>");
@@ -274,6 +321,24 @@ ORDER BY DeviceType, Device, Model;";
                         h.Append("<button type=\"button\" class=\"icon pen\" title=\"Edit\" aria-label=\"Edit " + label + "\">" + PenIcon + "</button>");
                         h.Append("<button type=\"submit\" form=\"fedit\" class=\"icon save\" title=\"Save\" aria-label=\"Save " + label + "\" hidden>" + SaveIcon + "</button>");
                         h.Append("<button type=\"button\" class=\"icon cancel\" title=\"Cancel\" aria-label=\"Cancel editing " + label + "\" hidden>" + CancelIcon + "</button>");
+                        var online = Convert.ToString(r["Status"]) == "Online";
+                        var question = "Delete " + Convert.ToString(r["Device"]) + " (" + Convert.ToString(r["IPAddress"]) + ") from the system?\n\n" +
+                                       "Its details and all its history (changes, software, activity, drive space, monitors) are deleted, and this can't be undone." +
+                                       (online ? "\n\nIt was online at the last scan, so it will come back as a new device if a scan finds it again." : "");
+                        h.Append("<button type=\"submit\" form=\"fdel\" name=\"delete\" value=\"" + r["AssetId"] + "\" class=\"icon del confirm\" title=\"Delete\" aria-label=\"Delete " + label +
+                                 "\" data-confirm=\"" + H.Attr(question) + "\">" + BinIcon + "</button>");
+                    }
+                    else if (!isDevice && !H.IsNull(r["MonitorId"]))
+                    {
+                        // A monitor: just this record of it under its computer
+                        var what = ("Monitor " + string.Join(" ", new[] { Convert.ToString(r["Make"]), Convert.ToString(r["Model"]) }).Trim()).Trim();
+                        var host = Convert.ToString(r["Device"]); if (host.StartsWith("On ")) host = host.Substring(3);
+                        var connected = Convert.ToString(r["Status"]) == "Connected";
+                        var question = "Delete " + what + (H.IsNull(r["SerialNumber"]) ? "" : " (serial " + Convert.ToString(r["SerialNumber"]) + ")") + " on " + host + "?\n\n" +
+                                       "It is removed from the inventory and the deletion is noted in " + host + "'s history." +
+                                       (connected ? "\n\nIt was connected at the last scan, so if it is still plugged in it comes back when " + host + " is next scanned." : "");
+                        h.Append("<button type=\"submit\" form=\"fdel\" name=\"deletemon\" value=\"" + r["MonitorId"] + "\" class=\"icon del confirm\" title=\"Delete\" aria-label=\"Delete " +
+                                 H.Attr(what + " on " + host) + "\" data-confirm=\"" + H.Attr(question) + "\">" + BinIcon + "</button>");
                     }
                     h.Append("</td>");
                 }
@@ -283,7 +348,9 @@ ORDER BY DeviceType, Device, Model;";
             if (canEdit)
                 h.Append("<p class=\"note\">Click the pen at the end of a device to correct its make, model, serial number, firmware or asset tag, then the save button. " +
                          "Values typed in are kept: the daily scan won't change them. Empty a box and save to hand that field back to the scan. " +
-                         "<span class=\"manual\">Underlined dotted</span> values were typed in by hand.</p>");
+                         "<span class=\"manual\">Underlined dotted</span> values were typed in by hand. " +
+                         "The bin deletes a device that has gone for good, with all its history, or a monitor that is no longer used (you are asked first). " +
+                         "A device still on the network, or a monitor still plugged in, comes back at the next scan.</p>");
         }
 
         // A table cell for one editable field. value = what the edit box starts with; shown = the cell's HTML; extra = HTML under the value.

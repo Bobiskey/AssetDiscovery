@@ -1,5 +1,5 @@
 // Asset Audit web site: submit filter forms when a choice changes, confirm before removing access,
-// and Device Edit on the Asset Inventory page (pen -> text boxes -> save).
+// and Device Edit on the Asset Inventory page (pen -> text boxes -> save; bin -> confirm -> delete).
 document.addEventListener('change', function (e) {
     if (e.target.classList && e.target.classList.contains('auto') && e.target.form) e.target.form.submit();
 });
@@ -66,9 +66,9 @@ document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape' && editingRow) { var tr = editingRow; stopEdit(tr); tr.querySelector('.pen').focus(); }
 });
 
-// Stop a second click on Save sending the form twice
+// Stop a second click on Save or Delete sending the form twice
 document.addEventListener('submit', function (e) {
-    if (e.target.id !== 'fedit') return;
+    if (e.target.id !== 'fedit' && e.target.id !== 'fdel') return;
     if (e.target.getAttribute('data-sent')) { e.preventDefault(); return; }
     e.target.setAttribute('data-sent', '1');
 });

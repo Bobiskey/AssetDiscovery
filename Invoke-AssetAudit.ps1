@@ -408,7 +408,7 @@ $HostScan = {
                 $ssl.ReadTimeout = 5000; $ssl.WriteTimeout = 5000
                 $ssl.AuthenticateAsClient($Address); $stream = $ssl
             }
-            $req = [System.Text.Encoding]::ASCII.GetBytes("GET $Path HTTP/1.1`r`nHost: $Address`r`nUser-Agent: Mozilla/5.0 (IT Asset Audit)`r`nConnection: close`r`n`r`n")
+            $req = [System.Text.Encoding]::ASCII.GetBytes("GET $Path HTTP/1.1`r`nHost: $Address`r`nUser-Agent: Mozilla/5.0 (Asset Discovery)`r`nConnection: close`r`n`r`n")
             $stream.Write($req, 0, $req.Length); $stream.Flush()
             $ms = New-Object System.IO.MemoryStream; $buf = New-Object byte[] 16384
             try { while (($n = $stream.Read($buf, 0, $buf.Length)) -gt 0) { $ms.Write($buf, 0, $n); if ($ms.Length -gt 262144) { break } } } catch { }
@@ -1641,7 +1641,7 @@ function New-SqlConnection {
     $b = New-Object System.Data.SqlClient.SqlConnectionStringBuilder
     $b['Data Source']     = $SqlServer
     $b['Initial Catalog'] = $Database
-    $b['Application Name'] = 'IT Asset Audit'
+    $b['Application Name'] = 'Asset Discovery'
     $b['Connect Timeout']  = 15
     $b['TrustServerCertificate'] = $true
     if ($SqlCredential) {
@@ -1681,7 +1681,7 @@ function Invoke-SqlProc($Connection, [string]$Procedure, [System.Collections.IDi
 
 #region ---------------------------------------------------------------- Main
 
-Write-Log "IT Asset Audit starting on $env:COMPUTERNAME as $env:USERDOMAIN\$env:USERNAME"
+Write-Log "Asset Discovery starting on $env:COMPUTERNAME as $env:USERDOMAIN\$env:USERNAME"
 
 # OUI vendor database (optional but recommended)
 if ($DownloadOui -or -not (Test-Path -LiteralPath $OuiFile)) {

@@ -9,7 +9,7 @@
       - it has at least 20,000 prefixes, and no fewer than 90% of the current list
     The previous list is kept as oui.csv.previous. If anything fails, oui.csv is left as it was and the
     script exits with code 1. Writes a log to the Logs folder.
-    Run monthly by the scheduled task "IT Asset Audit - MAC vendor list".
+    Run monthly by the scheduled task "Asset Discovery - MAC vendor list".
 
 .EXAMPLE
     .\Update-OuiList.ps1

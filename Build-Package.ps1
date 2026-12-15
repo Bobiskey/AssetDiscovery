@@ -80,6 +80,14 @@ foreach ($rel in 'Invoke-AssetAudit.ps1', 'Invoke-ScanQueue.ps1', 'Invoke-Cleanu
                  'Reports\Build-Reports.ps1', 'Reports\Publish-Reports.ps1') {
     Copy-File (Join-Path $src $rel) $rel
 }
+# The package is called Asset Discovery: the original copy's own name (its log line, task names in help text,
+# SQL and web client names) becomes that. No change in a copy built from a package.
+$oldName = 'IT Asset' + ' Audit'
+foreach ($rel in 'Invoke-AssetAudit.ps1', 'Invoke-ScanQueue.ps1', 'Invoke-Cleanup.ps1', 'Invoke-DbBackup.ps1', 'Set-DeviceReview.ps1', 'Update-OuiList.ps1',
+                 'Reports\Build-Reports.ps1', 'Reports\Publish-Reports.ps1') {
+    $text = [IO.File]::ReadAllText((Join-Path $dest $rel))
+    if ($text.Contains($oldName)) { Save-Text $rel $text.Replace($oldName, 'Asset Discovery') }
+}
 
 # Installer, README and licence files
 $docs = if ($fromDev) { Join-Path $src 'Package' } else { $src }

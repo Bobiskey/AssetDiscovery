@@ -215,14 +215,14 @@ ORDER BY Device, SevOrder, Area, Issue;"), "Access point");
             if (chosen.Count == 0) { chosen.Add("New"); chosen.Add("Investigating"); }
             var lost = (post ? Request.Form["lost"] : Q("lost")) == "1";
             var canEdit = Can(Areas.Edit);
-            var canRescan = Can(Areas.Admin);
+            var canRescan = Can(Areas.Edit);
 
             string error = null;
-            // Rescan: queue a fresh scan of one device (Manage access only). Invoke-ScanQueue.ps1 runs it within a minute.
+            // Rescan: queue a fresh scan of one device (Device Edit only). Invoke-ScanQueue.ps1 runs it within a minute.
             if (post && Request.Form["action"] == "rescan")
             {
                 int id;
-                if (!canRescan) { Response.StatusCode = 403; error = "Your account has not been given Manage access, so the rescan was not started."; }
+                if (!canRescan) { Response.StatusCode = 403; error = "Your account has not been given Device Edit, so the rescan was not started."; }
                 else if (!FormTokenValid()) error = "The form had expired, so the rescan was not started. Please try again.";
                 else if (!int.TryParse(Request.Form["id"], out id)) error = "No device was chosen.";
                 else
@@ -347,7 +347,7 @@ FROM dbo.vw_UnknownDevices").Rows[0];
                 h.Append("<p class=\"note\">Rescan scans just that device again, for example after enabling SNMP or WMI on it. It starts within a minute, runs as the daily scan's account, and the result shows under the device. A device that can now be read leaves this list and appears in Asset Inventory.</p>");
         }
 
-        // Under a device's Seen column, for Manage access: the last rescan and a Rescan button (none while one is waiting or running)
+        // Under a device's Seen column, for Device Edit: the last rescan and a Rescan button (none while one is waiting or running)
         static string RescanCell(DataRow r, string token, List<string> chosen, bool lost)
         {
             var sb = new StringBuilder();
@@ -429,7 +429,7 @@ FROM dbo.vw_UnknownDevices").Rows[0];
             if (error != null) h.Append("<p class=\"msg bad\">" + H.Enc(error) + "</p>");
 
             h.Append("<p>Give a Windows user or group (<code>DOMAIN\\name</code>) access to each area. Device Hardware also gives the Installed Software page. Activity and Uptime is opened from Device Hardware (by clicking a MAC address), so give it together with Device Hardware. Device Edit adds a pen to each device on the Asset Inventory page, to correct its make, model, serial number, firmware and asset tag; give it together with Asset Inventory. With Unknown Devices it also lets them approve devices on that page. ");
-            h.Append("Manage access lets them use this page, and rescan devices on the Unknown Devices page. Changes apply within a minute.</p>");
+            h.Append("Manage access lets them use this page and the Scan Settings page. Device Edit lets them correct and delete devices on Asset Inventory, and review and rescan devices on Unknown Devices. Changes apply within a minute.</p>");
 
             var rows = Db.Query("SELECT Account, Area, GrantedBy, GrantedAt FROM dbo.WebAccess ORDER BY Account");
             var accounts = new SortedDictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);

@@ -1555,13 +1555,127 @@ BEGIN
 END;
 GO
 
-/* The web site's account may run the edit, review and rescan procedures (it has no other write access to devices) */
+/* Devices deleted from the inventory (Device Edit > delete on the Asset Inventory page): what was removed, by whom
+   and when. The device's own history (changes, software, power events, drive space...) is deleted with it. */
+IF OBJECT_ID(N'dbo.AssetDeleted', N'U') IS NULL
+CREATE TABLE dbo.AssetDeleted (
+    DeletedId     INT IDENTITY(1,1) NOT NULL CONSTRAINT PK_AssetDeleted PRIMARY KEY,
+    AssetId       INT            NOT NULL,
+    Device        NVARCHAR(255)  NOT NULL,
+    IPAddress     VARCHAR(45)    NULL,
+    MACAddress    VARCHAR(17)    NULL,
+    DeviceType    NVARCHAR(50)   NULL,
+    Manufacturer  NVARCHAR(255)  NULL,
+    Model         NVARCHAR(255)  NULL,
+    SerialNumber  NVARCHAR(128)  NULL,
+    AssetTag      NVARCHAR(50)   NULL,
+    FirstSeen     DATETIME2(0)   NULL,
+    LastSeen      DATETIME2(0)   NULL,
+    WasOnline     BIT            NULL,
+    DeletedBy     NVARCHAR(256)  NOT NULL,
+    DeletedAt     DATETIME2(0)   NOT NULL CONSTRAINT DF_AssetDeleted_DeletedAt DEFAULT SYSDATETIME()
+);
+GO
+
+/* Deletes one device and everything recorded about it, logging it in dbo.AssetDeleted.
+   A device that is still on the network comes back, as a new device, at the next scan that finds it. */
+CREATE OR ALTER PROCEDURE dbo.usp_DeleteAsset
+    @AssetId   INT,
+    @DeletedBy NVARCHAR(256) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    SET @DeletedBy = ISNULL(NULLIF(LTRIM(RTRIM(@DeletedBy)), N''), ORIGINAL_LOGIN());
+
+    BEGIN TRANSACTION;
+    IF NOT EXISTS (SELECT 1 FROM dbo.Asset WITH (UPDLOCK, HOLDLOCK) WHERE AssetId = @AssetId)
+    BEGIN
+        ROLLBACK TRANSACTION;
+        THROW 50001, N'That device was not found. It may already have been deleted.', 1;
+    END
+
+    INSERT dbo.AssetDeleted (AssetId, Device, IPAddress, MACAddress, DeviceType, Manufacturer, Model, SerialNumber, AssetTag,
+                             FirstSeen, LastSeen, WasOnline, DeletedBy)
+    SELECT AssetId, LEFT(ISNULL(Hostname, IPAddress), 255), IPAddress, MACAddress, DeviceType, COALESCE(Manufacturer, MacVendor), Model,
+           SerialNumber, AssetTag, FirstSeen, LastSeen, IsOnline, @DeletedBy
+    FROM dbo.Asset WHERE AssetId = @AssetId;
+    DECLARE @DeletedId INT = SCOPE_IDENTITY();
+
+    DELETE dbo.ScanRequest WHERE AssetId = @AssetId;   -- no foreign key; the other device tables cascade
+    DELETE dbo.Asset WHERE AssetId = @AssetId;
+    COMMIT TRANSACTION;
+
+    SELECT DeletedId, Device, WasOnline FROM dbo.AssetDeleted WHERE DeletedId = @DeletedId;
+END;
+GO
+
+/* Deleted monitors are logged in dbo.AssetDeleted too: AssetId is the computer, MonitorId the monitor. */
+IF COL_LENGTH(N'dbo.AssetDeleted', N'MonitorId') IS NULL
+    ALTER TABLE dbo.AssetDeleted ADD MonitorId INT NULL;
+GO
+
+/* Deletes one monitor from the inventory, logging it in dbo.AssetDeleted and in the computer's history (dbo.AssetChange).
+   A monitor still plugged in is added back the next time its computer is scanned. */
+CREATE OR ALTER PROCEDURE dbo.usp_DeleteMonitor
+    @MonitorId INT,
+    @DeletedBy NVARCHAR(256) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    SET @DeletedBy = ISNULL(NULLIF(LTRIM(RTRIM(@DeletedBy)), N''), ORIGINAL_LOGIN());
+
+    BEGIN TRANSACTION;
+    IF NOT EXISTS (SELECT 1 FROM dbo.AssetMonitor WITH (UPDLOCK, HOLDLOCK) WHERE MonitorId = @MonitorId)
+    BEGIN
+        ROLLBACK TRANSACTION;
+        THROW 50001, N'That monitor was not found. It may already have been deleted.', 1;
+    END
+
+    INSERT dbo.AssetDeleted (AssetId, MonitorId, Device, IPAddress, MACAddress, DeviceType, Manufacturer, Model, SerialNumber,
+                             FirstSeen, LastSeen, WasOnline, DeletedBy)
+    SELECT m.AssetId, m.MonitorId,
+           LEFT(CONCAT(N'Monitor ', NULLIF(CONCAT_WS(N' ', m.Manufacturer, m.Model), N''), N' on ', ISNULL(a.Hostname, a.IPAddress)), 255),
+           a.IPAddress, NULL, N'Monitor', m.Manufacturer, m.Model, m.SerialNumber, m.FirstSeen, m.LastSeen, m.IsPresent, @DeletedBy
+    FROM dbo.AssetMonitor AS m JOIN dbo.Asset AS a ON a.AssetId = m.AssetId
+    WHERE m.MonitorId = @MonitorId;
+    DECLARE @DeletedId INT = SCOPE_IDENTITY();
+
+    INSERT dbo.AssetChange (AssetId, ScanId, FieldName, OldValue, NewValue, ChangedBy)
+    SELECT AssetId, NULL, N'Monitor', LEFT(CONCAT_WS(N' ', Manufacturer, Model, N'serial ' + SerialNumber), 1024), N'Deleted', @DeletedBy
+    FROM dbo.AssetMonitor WHERE MonitorId = @MonitorId;
+
+    DELETE dbo.AssetMonitor WHERE MonitorId = @MonitorId;
+    COMMIT TRANSACTION;
+
+    SELECT DeletedId, Device, WasOnline FROM dbo.AssetDeleted WHERE DeletedId = @DeletedId;
+END;
+GO
+
+/* Changes made to config.json on the web site's Settings page, one row per setting changed.
+   SNMP community names are never stored: only how many there were before and after. */
+IF OBJECT_ID(N'dbo.ConfigChange', N'U') IS NULL
+CREATE TABLE dbo.ConfigChange (
+    ChangeId   BIGINT IDENTITY(1,1) NOT NULL CONSTRAINT PK_ConfigChange PRIMARY KEY,
+    ChangedAt  DATETIME2(0)   NOT NULL CONSTRAINT DF_ConfigChange_ChangedAt DEFAULT SYSDATETIME(),
+    ChangedBy  NVARCHAR(256)  NOT NULL,
+    Setting    NVARCHAR(100)  NOT NULL,
+    OldValue   NVARCHAR(2000) NULL,
+    NewValue   NVARCHAR(2000) NULL
+);
+GO
+
+/* The web site's account may run the edit, review, rescan and delete procedures (it has no other write access to devices) */
 IF USER_ID(N'IIS APPPOOL\AssetAuditWeb') IS NOT NULL
 BEGIN
+    GRANT INSERT ON dbo.ConfigChange TO [IIS APPPOOL\AssetAuditWeb];
     GRANT EXECUTE ON dbo.usp_EditAsset TO [IIS APPPOOL\AssetAuditWeb];
     IF OBJECT_ID(N'dbo.usp_SetDeviceReview', N'P') IS NOT NULL
         GRANT EXECUTE ON dbo.usp_SetDeviceReview TO [IIS APPPOOL\AssetAuditWeb];
     GRANT EXECUTE ON dbo.usp_RequestRescan TO [IIS APPPOOL\AssetAuditWeb];
+    GRANT EXECUTE ON dbo.usp_DeleteAsset TO [IIS APPPOOL\AssetAuditWeb];
+    GRANT EXECUTE ON dbo.usp_DeleteMonitor TO [IIS APPPOOL\AssetAuditWeb];
 END
 GO
 

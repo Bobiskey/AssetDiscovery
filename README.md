@@ -18,7 +18,7 @@ These show the web site with made-up example data.
 | ![Device Hardware](images/3-device-hardware.png) Device Hardware | ![Activity and Uptime](images/4-activity-uptime.png) Activity and Uptime |
 | ![Installed Software](images/5-installed-software.png) Installed Software | ![Firewall](images/6-firewall.png) Firewall |
 | ![Wi-Fi Access Points](images/7-wifi.png) Wi-Fi Access Points | ![Unknown Devices](images/8-unknown-devices.png) Unknown Devices |
-| ![Manage Access](images/9-manage-access.png) Manage Access | |
+| ![Manage Access](images/9-manage-access.png) Manage Access | ![Scan Settings](images/10-scan-settings.png) Scan Settings |
 
 ## Install
 
@@ -61,7 +61,7 @@ To only run the checks: `.\AssetDiscoveryInstall.ps1 -CheckOnly`
 - **Permissions on this folder:** only administrators, SYSTEM and the scan account can read it. The Web folder can also be read by signed-in users, which IIS needs.
 - **The database**, with SQL logins:
   - The scan account can read, write and back up the database.
-  - The web site can read, save edits and reviews, and queue rescans. It uses its own IIS account, or this computer's account if SQL is on another server.
+  - The web site can read, save edits and reviews, queue rescans and delete devices, only through procedures made for each. It uses its own IIS account, or this computer's account if SQL is on another server.
 - **`config.json`** (the settings) and the web site's connection string.
 - **The IIS site:** its own application pool, Windows Authentication only, and a Windows Firewall rule for the port.
 - **Scheduled tasks:**
@@ -82,8 +82,12 @@ Run the installer again at any time to change answers, or after moving the folde
 - **Web site:** `http://<this machine>:<port>/`.
   - The site administrator sees every page and gives others access on the **Access** page.
   - Access is granted per area: Asset Inventory, Device Hardware, Activity and Uptime, Device Edit, Firewall, Wi-Fi, Unknown Devices and Manage access.
-  - **Device Edit** lets people correct make, model, serial number, firmware and asset tag, and approve unknown devices.
-  - **Manage access** also adds a **Rescan** button to each device on Unknown Devices, for example after you enable SNMP or WMI on it. The scan of that device alone starts within a minute, as the scan account, and its result shows under the device.
+  - **Device Edit** lets people:
+    - correct make, model, serial number, firmware and asset tag on Asset Inventory;
+    - **delete** a device that has gone for good, or a monitor no longer used, with the bin at the end of its row. They are asked first. Its history goes with it, and the deletion is recorded in `dbo.AssetDeleted` with who did it. A device still on the network comes back as new at the next scan;
+    - approve unknown devices;
+    - **Rescan** a device on Unknown Devices, for example after you enable SNMP or WMI on it. The scan of that device alone starts within a minute, as the scan account, and its result shows under the device.
+  - **Manage access** lets people give others access, on the Access page, and change the scan settings (`config.json`) on the Scan Settings page.
 - **Logs:** each scan writes a log to `Logs` and a CSV of every device to `Exports`. They are kept for `KeepLogDays` days (set during setup), then deleted by the clean-up task. Run `.\Invoke-Cleanup.ps1 -WhatIf` to see what it would delete, and check `Logs\Cleanup-yyyyMMdd.log` (one per day, deleted with the other old logs) for what it has deleted.
 - **Database backups:** one a day, `dbBackups\<database>-yyyyMMdd-HHmmss.bak`. Each is a full `COPY_ONLY` backup with checksums, so it doesn't change what any other backup software takes next. Each run is logged in `Logs\DbBackup-yyyyMMdd.log`. To back up now, start the *Asset Discovery - Database backup* task or run `.\Invoke-DbBackup.ps1`. To restore, use SQL Server Management Studio (*Restore Database* > *Device*), or `RESTORE DATABASE ... FROM DISK = '...' WITH REPLACE`. Copy the backups off this machine too if it isn't otherwise backed up.
 - **Run a scan now:** start the *Asset Discovery - Daily scan* task, or run `.\Invoke-AssetAudit.ps1` in an administrator window.
@@ -127,6 +131,11 @@ A folder that already holds a package is refreshed without `-Force`.
 - **Other networks** (routed subnets): MAC addresses are read from the router's or firewall's ARP table over SNMP. By default that's this machine's default gateway; set `ArpRouters` in `config.json` for others.
 
 ## Settings (`config.json`)
+
+Most settings can be changed on the web site's **Scan Settings** page (Manage access only):
+- Each value is checked before saving, and each change is logged with who made it.
+- SNMP community names are shown and can be edited; the change log records only how many there are.
+- File, folder and database settings are shown but only changed on the server.
 
 Set by the installer:
 - `Targets`

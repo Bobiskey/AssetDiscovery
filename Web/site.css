@@ -46,6 +46,14 @@ a.stat:hover, a.tile:hover, a.card:hover { border-color: var(--navy-2); box-shad
 .filters .lbl { font-size: 12px; color: var(--muted); padding-bottom: 7px; }
 input[type=search], input[type=text], select { font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 4px; min-width: 160px; background: #fff; }
 input[type=search] { min-width: 260px; }
+input[type=number], form.settings textarea { font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 4px; background: #fff; box-sizing: border-box; }
+input[type=number] { width: 110px; }
+form.settings textarea { width: 100%; min-width: 220px; resize: vertical; font-family: Consolas, monospace; font-size: 13px; }
+table.settings th { width: 170px; text-align: left; vertical-align: top; white-space: nowrap; }
+table.settings td { vertical-align: top; }
+table.settings td:nth-child(2) { width: 300px; }
+table.settings td p { margin: 4px 0; }
+form.settings .actions { margin-top: 18px; display: flex; gap: 14px; align-items: center; }
 button, .button { font: inherit; padding: 6px 14px; border: 1px solid var(--navy); background: var(--navy); color: #fff; border-radius: 4px; cursor: pointer; text-decoration: none; display: inline-block; }
 .button { background: #fff; color: var(--navy); }
 button.danger { background: #fff; color: var(--bad); border-color: var(--bad); }
@@ -74,6 +82,8 @@ button.icon:hover, button.icon:focus-visible { border-color: var(--navy); }
 button.icon + button.icon { margin-left: 4px; }
 button.icon svg { width: 16px; height: 16px; display: block; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; stroke-linecap: round; }
 button.icon.save { background: var(--navy); color: #fff; border-color: var(--navy); }
+button.icon.del:hover, button.icon.del:focus-visible { color: var(--bad); border-color: var(--bad); }
+tr.editing button.icon.del { display: none; }
 tr.editing td { background: #FFFBEA !important; }
 input.edit { font: inherit; font-size: 13px; width: 100%; min-width: 110px; box-sizing: border-box; padding: 3px 6px; border: 1px solid var(--navy-2); border-radius: 3px; }
 form.review { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; min-width: 230px; }
