@@ -11,7 +11,7 @@
         SNMP community; the other settings (ports, timeouts, what to scan) are kept
       - the web site's connection string goes back to the default (localhost, AssetInventory)
       - the web site administrator in Database.sql becomes a placeholder that the installer fills in
-      - logs, exports, saved logins (*.cred.xml) and built reports (*.rdl) are left out
+      - logs, exports, database backups (*.bak), saved logins (*.cred.xml) and built reports (*.rdl) are left out
       - the images folder (screenshots of the web site, made with made-up data) is copied as it is
     Then every copied file is searched, and the build fails, if it contains:
       - the SNMP community names or DNS servers from this copy's config.json
@@ -76,7 +76,7 @@ Write-Host "Building a clean install folder in $dest" -ForegroundColor Cyan
 foreach ($rel in 'Web', 'Reports', 'images') { $p = Join-Path $dest $rel; if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force } }
 
 # Scripts and data, as they are
-foreach ($rel in 'Invoke-AssetAudit.ps1', 'Invoke-ScanQueue.ps1', 'Set-DeviceReview.ps1', 'Update-OuiList.ps1', 'Build-Package.ps1', 'Reports.sql', 'oui.csv',
+foreach ($rel in 'Invoke-AssetAudit.ps1', 'Invoke-ScanQueue.ps1', 'Invoke-Cleanup.ps1', 'Invoke-DbBackup.ps1', 'Set-DeviceReview.ps1', 'Update-OuiList.ps1', 'Build-Package.ps1', 'Reports.sql', 'oui.csv',
                  'Reports\Build-Reports.ps1', 'Reports\Publish-Reports.ps1') {
     Copy-File (Join-Path $src $rel) $rel
 }
@@ -158,7 +158,7 @@ foreach ($f in Get-ChildItem -LiteralPath $dest -Recurse -File -Force | Where-Ob
         if ($found) { $hits += "${rel}: $($t.Label)" }
     }
 }
-foreach ($f in Get-ChildItem -LiteralPath $dest -Recurse -File -Force | Where-Object { $_.Name -like '*.cred.xml' -or $_.Extension -eq '.rdl' }) { $hits += "$($f.FullName.Substring($dest.Length + 1)): not allowed in a package" }
+foreach ($f in Get-ChildItem -LiteralPath $dest -Recurse -File -Force | Where-Object { $_.Name -like '*.cred.xml' -or $_.Extension -in '.rdl', '.bak' }) { $hits += "$($f.FullName.Substring($dest.Length + 1)): not allowed in a package" }
 if ($hits) { throw ("Found text specific to this site in the package; not finished. Fix the source and build again:`n  " + (($hits | Select-Object -Unique) -join "`n  ")) }
 
 #endregion

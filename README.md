@@ -51,6 +51,8 @@ To only run the checks: `.\AssetDiscoveryInstall.ps1 -CheckOnly`
 - **SQL Server and database name.**
 - **The account the daily scan runs as.** Use a domain service account that is a local administrator on your Windows machines, so they can be read in detail.
 - **The time of the daily scan.** Daytime is best, when PCs are on.
+- **How many days to keep log files and CSV exports** (default 7). Older ones are deleted every day; 0 keeps everything.
+- **How many days to keep database backups** (default 7). Only asked when SQL Server is on this machine.
 - **The web site:** its name, port (default 8080), and the site administrator.
 - **The report server URL and folder**, if you want the reports.
 
@@ -58,7 +60,7 @@ To only run the checks: `.\AssetDiscoveryInstall.ps1 -CheckOnly`
 
 - **Permissions on this folder:** only administrators, SYSTEM and the scan account can read it. The Web folder can also be read by signed-in users, which IIS needs.
 - **The database**, with SQL logins:
-  - The scan account can read and write.
+  - The scan account can read, write and back up the database.
   - The web site can read, save edits and reviews, and queue rescans. It uses its own IIS account, or this computer's account if SQL is on another server.
 - **`config.json`** (the settings) and the web site's connection string.
 - **The IIS site:** its own application pool, Windows Authentication only, and a Windows Firewall rule for the port.
@@ -66,6 +68,9 @@ To only run the checks: `.\AssetDiscoveryInstall.ps1 -CheckOnly`
   - *Asset Discovery - Daily scan*
   - *Asset Discovery - MAC vendor list*, which updates the maker list every 4 weeks.
   - *Asset Discovery - Rescan requests*, which runs every minute and scans any device someone has asked to rescan on the web site. It ends at once when nothing is queued.
+  - *Asset Discovery - Clean up*, which runs daily at 06:00 and deletes log files, CSV exports and database backups older than the number of days you chose. The newest backup is always kept.
+  - *Asset Discovery - Database backup*, which backs the database up every day at 21:00 to the `dbBackups` folder. SQL Server Express has no SQL Server Agent to schedule backups, so this task does it. It is only set up when SQL Server is on this machine; with SQL on another server, back the database up there.
+- **The `dbBackups` folder**, which SQL Server's service account may write to.
 - **Optionally, the reports.** They read the database as the scan account.
 
 No passwords are saved in the folder. The scan account's password is held by Windows for the scheduled tasks, and, if reports are added, by the report server.
@@ -79,7 +84,8 @@ Run the installer again at any time to change answers, or after moving the folde
   - Access is granted per area: Asset Inventory, Device Hardware, Activity and Uptime, Device Edit, Firewall, Wi-Fi, Unknown Devices and Manage access.
   - **Device Edit** lets people correct make, model, serial number, firmware and asset tag, and approve unknown devices.
   - **Manage access** also adds a **Rescan** button to each device on Unknown Devices, for example after you enable SNMP or WMI on it. The scan of that device alone starts within a minute, as the scan account, and its result shows under the device.
-- **Logs:** each scan writes a log to `Logs` and a CSV of every device to `Exports`.
+- **Logs:** each scan writes a log to `Logs` and a CSV of every device to `Exports`. They are kept for `KeepLogDays` days (set during setup), then deleted by the clean-up task. Run `.\Invoke-Cleanup.ps1 -WhatIf` to see what it would delete, and check `Logs\Cleanup-yyyyMMdd.log` (one per day, deleted with the other old logs) for what it has deleted.
+- **Database backups:** one a day, `dbBackups\<database>-yyyyMMdd-HHmmss.bak`. Each is a full `COPY_ONLY` backup with checksums, so it doesn't change what any other backup software takes next. Each run is logged in `Logs\DbBackup-yyyyMMdd.log`. To back up now, start the *Asset Discovery - Database backup* task or run `.\Invoke-DbBackup.ps1`. To restore, use SQL Server Management Studio (*Restore Database* > *Device*), or `RESTORE DATABASE ... FROM DISK = '...' WITH REPLACE`. Copy the backups off this machine too if it isn't otherwise backed up.
 - **Run a scan now:** start the *Asset Discovery - Daily scan* task, or run `.\Invoke-AssetAudit.ps1` in an administrator window.
 - **Scan a single address or a small range:** `.\Invoke-AssetAudit.ps1 -Targets 192.168.1.20`
 - **Review an unknown device from the command line:** `.\Set-DeviceReview.ps1 -IPAddress 192.168.1.23 -Status Approved -Notes "..."`
@@ -98,7 +104,7 @@ You can run it from any copy, including one that is installed and in use. The ne
 - **Settings:** `config.json` keeps the tuning (ports, timeouts, what to scan), but has no networks, DNS servers, saved logins or ARP routers, and only the `public` SNMP community.
 - **Web site:** the connection string goes back to the default.
 - **Database:** the web site administrator becomes a placeholder that the installer fills in.
-- **Left out:** logs, exports, saved logins (`*.cred.xml`) and built reports.
+- **Left out:** logs, exports, database backups, saved logins (`*.cred.xml`) and built reports.
 - **Copied as they are:** the screenshots in `images`.
 
 It then searches every file it copied. The build fails, saying which file, if any of these turn up:
@@ -128,6 +134,9 @@ Set by the installer:
 - `DnsServers`
 - `SqlServer`
 - `Database`
+- `KeepLogDays`: days to keep log files and CSV / JSON exports (0 keeps everything)
+- `KeepBackupDays`: days to keep database backups (0 keeps them all; the newest is always kept)
+- `BackupFolder`: where backups go (`dbBackups`)
 
 Other settings you can change:
 
@@ -139,4 +148,4 @@ Other settings you can change:
 | `EnableSnmp`, `EnableWmi`, `EnableDns`, `EnableSoftware`, `EnablePowerEvents` | Turn parts of the scan on or off |
 | `ExcludeTargets` | Addresses or ranges never to scan |
 | `ArpRouters` | Routers or firewalls to read MAC addresses from |
-| `KeepHistoryDays`, `KeepLogDays` | How long history and logs are kept |
+| `KeepHistoryDays` | How long power events and drive-space history are kept in the database |

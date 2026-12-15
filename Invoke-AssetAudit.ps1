@@ -100,7 +100,6 @@ $SqlCredFile      = Resolve-LocalPath (Get-Setting 'SqlCredentialFile' '')
 $OuiFile          = Resolve-LocalPath (Get-Setting 'OuiFile' 'oui.csv')
 $LogFolder        = Resolve-LocalPath (Get-Setting 'LogFolder' 'Logs')
 $CsvFolder        = Resolve-LocalPath (Get-Setting 'CsvFolder' 'Exports')
-$KeepDays         = [int](Get-Setting 'KeepLogDays' 30)
 # Routers / firewalls whose ARP table (read over SNMP) gives MAC addresses for subnets this server isn't on.
 # Empty = this server's default gateway(s).
 $ArpRouters       = @(@(Get-Setting 'ArpRouters' @()) | ForEach-Object { "$_" -split '[,;\s]+' } | Where-Object { $_ })
@@ -2205,10 +2204,7 @@ Write-Host 'Devices found by type:' -ForegroundColor Cyan
 $final | Group-Object DeviceType | Sort-Object Count -Descending |
     Format-Table @{ n = 'Device type'; e = { $_.Name } }, Count -AutoSize | Out-Host
 
-# Housekeeping
-Get-ChildItem -LiteralPath $LogFolder, $CsvFolder -File -ErrorAction SilentlyContinue |
-    Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-$KeepDays) } |
-    Remove-Item -Force -ErrorAction SilentlyContinue
+# Old logs and exports are deleted by Invoke-Cleanup.ps1 (its own daily task), using KeepLogDays.
 
 Write-Log ("Finished in {0:N0} seconds." -f ((Get-Date) - $scriptStart).TotalSeconds)
 exit $exitCode

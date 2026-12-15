@@ -15,7 +15,7 @@
          - SQL Server 2017 or later, on this machine or another (required; SQL Server Express is free)
          - SQL Server Reporting Services or Power BI Report Server (optional: only for the reports)
     2. Asks for the networks to scan, SNMP communities, DNS servers, SQL details, the account the scan runs as,
-       the web site, who administers it, and the report server.
+       how many days to keep log files, CSV exports and database backups, the web site, who administers it, and the report server.
     3. Shows a summary, and changes nothing until you confirm.
     4. Sets up: folder permissions, database, SQL logins, settings, web site, firewall rule, scheduled tasks,
        and the reports if chosen.
@@ -43,6 +43,9 @@ $AppPool = 'AssetDiscoveryWeb'
 $TaskScan = 'Asset Discovery - Daily scan'
 $TaskOui  = 'Asset Discovery - MAC vendor list'
 $TaskQueue = 'Asset Discovery - Rescan requests'
+$TaskClean = 'Asset Discovery - Clean up'
+$TaskBackup = 'Asset Discovery - Database backup'
+$BackupTime = '21:00'
 $SqlExpressUrl = 'https://www.microsoft.com/sql-server/sql-server-downloads'
 
 $LogDir = Join-Path $Root 'Logs'
@@ -332,6 +335,16 @@ if (-not $SqlIsLocal -and $TaskAccount.Split('\')[0] -eq $env:COMPUTERNAME) {
 }
 $ScanTime = Read-Answer 'Time of the daily scan (24-hour, HH:mm; daytime, when PCs are switched on)' '09:30' {
     param($a) if ($a -notmatch '^([01]\d|2[0-3]):[0-5]\d$') { 'Use HH:mm, e.g. 09:30' } }
+$defKeep = if ($cfg -and $cfg.PSObject.Properties['KeepLogDays'] -and "$($cfg.KeepLogDays)" -match '^\d+$') { [string]$cfg.KeepLogDays } else { '7' }
+$KeepLogDays = [int](Read-Answer 'Days to keep log files and exported CSV data (older ones are deleted every day; 0 keeps everything)' $defKeep {
+    param($a) if ($a -notmatch '^\d{1,4}$') { 'Enter a number of days, e.g. 7' } })
+# Database backups (SQL Server Express has no Agent, so a scheduled task makes them); only when SQL Server is on this machine
+$KeepBackupDays = 0
+if ($SqlIsLocal) {
+    $defKeepBak = if ($cfg -and $cfg.PSObject.Properties['KeepBackupDays'] -and "$($cfg.KeepBackupDays)" -match '^\d+$') { [string]$cfg.KeepBackupDays } else { '7' }
+    $KeepBackupDays = [int](Read-Answer "Days to keep database backups (one a day at $BackupTime, in $Root\dbBackups; older ones are deleted, the newest is always kept; 0 keeps everything)" $defKeepBak {
+        param($a) if ($a -notmatch '^\d{1,4}$') { 'Enter a number of days, e.g. 7' } })
+}
 
 # Web site
 Write-Host ''
@@ -398,6 +411,10 @@ $sum = [ordered]@{
     'Daily scan'           = "$ScanTime every day, as $TaskAccount (task '$TaskScan')"
     'MAC vendor list'      = "updated every 4 weeks (task '$TaskOui')"
     'Rescan requests'      = "checked every minute (task '$TaskQueue'), for the Rescan button on Unknown Devices"
+    'Clean up'             = $(if ($KeepLogDays -gt 0) { "logs and CSV exports older than $KeepLogDays days deleted daily at 06:00 (task '$TaskClean')" } else { "logs and CSV exports kept forever (task '$TaskClean' does nothing)" })
+    'Database backup'      = $(if (-not $SqlIsLocal) { "not set up: SQL Server is on another machine, so back the database up there" }
+                               elseif ($KeepBackupDays -gt 0) { "daily at $BackupTime to $Root\dbBackups, kept $KeepBackupDays days (task '$TaskBackup')" }
+                               else { "daily at $BackupTime to $Root\dbBackups, all kept (task '$TaskBackup')" })
     'Web site'             = "'$SiteName' on port $Port, Windows sign-in; administrator $SiteAdmin"
     'Web site reads SQL as' = $WebSqlLogin
     'Reports'              = $(if ($Reports) { "$ReportUrl, folder '$ReportFolder', reading SQL as $TaskAccount" } else { 'not added' })
@@ -442,11 +459,25 @@ try {
             Invoke-SqlText $conn "USE $db; IF DATABASE_PRINCIPAL_ID($t) IS NULL CREATE USER $q FOR LOGIN $q; ALTER ROLE db_datareader ADD MEMBER $q;"
         }
         $q = Get-QuotedName $TaskAccount
-        Invoke-SqlText $conn "USE $db; ALTER ROLE db_datawriter ADD MEMBER $q; GRANT EXECUTE TO $q;"
+        Invoke-SqlText $conn "USE $db; ALTER ROLE db_datawriter ADD MEMBER $q; ALTER ROLE db_backupoperator ADD MEMBER $q; GRANT EXECUTE TO $q;"
         $q = Get-QuotedName $WebSqlLogin
         Invoke-SqlText $conn ("USE $db; GRANT INSERT, DELETE ON dbo.WebAccess TO $q; GRANT INSERT ON dbo.WebAccessLog TO $q; " +
                               "GRANT EXECUTE ON dbo.usp_EditAsset TO $q; GRANT EXECUTE ON dbo.usp_SetDeviceReview TO $q; GRANT EXECUTE ON dbo.usp_RequestRescan TO $q;")
-        Write-Ok "$TaskAccount can read and write; $WebSqlLogin can read and save edits"
+        Write-Ok "$TaskAccount can read, write and back up; $WebSqlLogin can read and save edits"
+
+        # 4.3b Backup folder: SQL Server writes the backup files itself, so its service account needs Modify there
+        if ($SqlIsLocal) {
+            Write-Step 'Database backup folder'
+            $bakDir = Join-Path $Root 'dbBackups'
+            if (-not (Test-Path -LiteralPath $bakDir)) { New-Item -ItemType Directory -Path $bakDir | Out-Null }
+            $cmd = $conn.CreateCommand()
+            $cmd.CommandText = "SELECT TOP 1 service_account FROM sys.dm_server_services WHERE servicename = N'SQL Server (' + ISNULL(CAST(SERVERPROPERTY('InstanceName') AS nvarchar(128)), N'MSSQLSERVER') + N')'"
+            $sqlSvc = [string]$cmd.ExecuteScalar()
+            if (-not $sqlSvc) { throw 'Could not find the account SQL Server runs as, to let it write backups.' }
+            & icacls.exe "$bakDir" /grant "$($sqlSvc):(OI)(CI)M" /Q | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "icacls could not give $sqlSvc access to $bakDir." }
+            Write-Ok "$bakDir (SQL Server, as $sqlSvc, may write there)"
+        }
     } finally { $conn.Close() }
 
     # 4.4 Settings
@@ -457,6 +488,9 @@ try {
     $cfg | Add-Member -NotePropertyName SqlServer -NotePropertyValue $SqlServer -Force
     $cfg | Add-Member -NotePropertyName Database -NotePropertyValue $Database -Force
     $cfg | Add-Member -NotePropertyName SqlCredentialFile -NotePropertyValue '' -Force   # the scan signs in to SQL as its own Windows account
+    $cfg | Add-Member -NotePropertyName KeepLogDays -NotePropertyValue $KeepLogDays -Force
+    $cfg | Add-Member -NotePropertyName BackupFolder -NotePropertyValue 'dbBackups' -Force
+    if ($SqlIsLocal) { $cfg | Add-Member -NotePropertyName KeepBackupDays -NotePropertyValue $KeepBackupDays -Force }
     [IO.File]::WriteAllText($cfgPath, ($cfg | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding($false)))
 
     $wc = Join-Path $WebPath 'web.config'
@@ -515,8 +549,24 @@ try {
     Register-ScheduledTask -TaskName $TaskQueue -Description 'Runs the device rescans asked for on the web site (Unknown Devices > Rescan).' `
         -Action $queue -Trigger $queueTrigger -Settings $queueSettings -RunLevel Highest `
         -User $TaskAccount -Password $pw -Force | Out-Null
+    # Old logs and CSV exports: deleted once a day, keeping KeepLogDays (config.json)
+    $clean = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Root\Invoke-Cleanup.ps1`"" -WorkingDirectory $Root
+    $cleanSettings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 1) -StartWhenAvailable -MultipleInstances IgnoreNew
+    Register-ScheduledTask -TaskName $TaskClean -Description 'Deletes log files and CSV exports older than KeepLogDays, and database backups older than KeepBackupDays, keeping the newest (config.json).' `
+        -Action $clean -Trigger (New-ScheduledTaskTrigger -Daily -At '06:00') -Settings $cleanSettings `
+        -User $TaskAccount -Password $pw -Force | Out-Null
+    # Database backup: SQL Server Express has no Agent, so a scheduled task makes it
+    $bakNote = ''
+    if ($SqlIsLocal) {
+        $bak = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Root\Invoke-DbBackup.ps1`"" -WorkingDirectory $Root
+        $bakSettings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 2) -StartWhenAvailable -MultipleInstances IgnoreNew
+        Register-ScheduledTask -TaskName $TaskBackup -Description "Backs up database $Database to $Root\dbBackups (old backups are deleted by '$TaskClean')." `
+            -Action $bak -Trigger (New-ScheduledTaskTrigger -Daily -At $BackupTime) -Settings $bakSettings -RunLevel Highest `
+            -User $TaskAccount -Password $pw -Force | Out-Null
+        $bakNote = "; '$TaskBackup' daily at $BackupTime"
+    }
     $pw = $null
-    Write-Ok "'$TaskScan' daily at $ScanTime; '$TaskOui' every 4 weeks; '$TaskQueue' every minute; all as $TaskAccount"
+    Write-Ok "'$TaskScan' daily at $ScanTime; '$TaskOui' every 4 weeks; '$TaskQueue' every minute; '$TaskClean' daily at 06:00$bakNote; all as $TaskAccount"
 } catch {
     Stop-Install "Installation failed at the step above: $($_.Exception.Message)"
 }
@@ -553,6 +603,8 @@ Write-Title 'Done'
 Write-Host "  Web site:      http://$($fqdn):$Port/   (sign in as $SiteAdmin, then give others access on the Access page)"
 if ($reportsDone) { Write-Host "  Reports:       $ReportUrl/browse/$([uri]::EscapeDataString($ReportFolder))" }
 Write-Host "  Daily scan:    $ScanTime, task '$TaskScan'. Logs and CSV exports in $Root\Logs and $Root\Exports"
+Write-Host "  Clean up:      $(if ($KeepLogDays -gt 0) { "logs and exports older than $KeepLogDays days deleted daily at 06:00" } else { 'off (KeepLogDays 0)' }), task '$TaskClean'"
+if ($SqlIsLocal) { Write-Host "  DB backup:     daily at $BackupTime to $Root\dbBackups, $(if ($KeepBackupDays -gt 0) { "kept $KeepBackupDays days" } else { 'all kept' }), task '$TaskBackup'" }
 Write-Host "  Install log:   $LogFile"
 Write-Host ''
 Write-Host 'For Windows machines to be read in detail, the scan account must be a local administrator on them, and their firewall'
