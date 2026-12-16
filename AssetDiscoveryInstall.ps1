@@ -338,6 +338,9 @@ $ScanTime = Read-Answer 'Time of the daily scan (24-hour, HH:mm; daytime, when P
 $defKeep = if ($cfg -and $cfg.PSObject.Properties['KeepLogDays'] -and "$($cfg.KeepLogDays)" -match '^\d+$') { [string]$cfg.KeepLogDays } else { '7' }
 $KeepLogDays = [int](Read-Answer 'Days to keep log files and exported CSV data (older ones are deleted every day; 0 keeps everything)' $defKeep {
     param($a) if ($a -notmatch '^\d{1,4}$') { 'Enter a number of days, e.g. 7' } })
+$defUnseen = if ($cfg -and $cfg.PSObject.Properties['UnseenDays'] -and "$($cfg.UnseenDays)" -match '^\d+$' -and [int]$cfg.UnseenDays -ge 1) { [string]$cfg.UnseenDays } else { '90' }
+$UnseenDays = [int](Read-Answer 'Days a device can go without being seen by the scan before it is listed on the Unseen Devices web page (nothing is deleted automatically)' $defUnseen {
+    param($a) if ($a -notmatch '^\d{1,4}$' -or [int]$a -lt 1) { 'Enter a number of days from 1 to 3650, e.g. 90' } elseif ([int]$a -gt 3650) { 'At most 3650 days' } })
 # Database backups (SQL Server Express has no Agent, so a scheduled task makes them); only when SQL Server is on this machine
 $KeepBackupDays = 0
 if ($SqlIsLocal) {
@@ -415,6 +418,7 @@ $sum = [ordered]@{
     'Database backup'      = $(if (-not $SqlIsLocal) { "not set up: SQL Server is on another machine, so back the database up there" }
                                elseif ($KeepBackupDays -gt 0) { "daily at $BackupTime to $Root\dbBackups, kept $KeepBackupDays days (task '$TaskBackup')" }
                                else { "daily at $BackupTime to $Root\dbBackups, all kept (task '$TaskBackup')" })
+    'Unseen devices'       = "listed on the web site after $UnseenDays days without being seen"
     'Web site'             = "'$SiteName' on port $Port, Windows sign-in; administrator $SiteAdmin"
     'Web site reads SQL as' = $WebSqlLogin
     'Reports'              = $(if ($Reports) { "$ReportUrl, folder '$ReportFolder', reading SQL as $TaskAccount" } else { 'not added' })
@@ -489,6 +493,7 @@ try {
     $cfg | Add-Member -NotePropertyName Database -NotePropertyValue $Database -Force
     $cfg | Add-Member -NotePropertyName SqlCredentialFile -NotePropertyValue '' -Force   # the scan signs in to SQL as its own Windows account
     $cfg | Add-Member -NotePropertyName KeepLogDays -NotePropertyValue $KeepLogDays -Force
+    $cfg | Add-Member -NotePropertyName UnseenDays -NotePropertyValue $UnseenDays -Force
     $cfg | Add-Member -NotePropertyName BackupFolder -NotePropertyValue 'dbBackups' -Force
     if ($SqlIsLocal) { $cfg | Add-Member -NotePropertyName KeepBackupDays -NotePropertyValue $KeepBackupDays -Force }
     [IO.File]::WriteAllText($cfgPath, ($cfg | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding($false)))

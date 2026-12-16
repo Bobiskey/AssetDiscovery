@@ -66,6 +66,13 @@ FROM dbo.Asset;").Rows[0];
                                 new[] { Areas.Wifi, "Wifi.aspx" }, new[] { Areas.Unknown, "Unknown.aspx" }, new[] { Areas.Admin, "Access.aspx" } };
             foreach (var p in pages)
                 if (Can(p[0])) h.Append("<a class=\"card\" href=\"" + p[1] + "\"><b>" + H.Enc(Areas.Label(p[0])) + "</b><span>" + H.Enc(Areas.Description(p[0])) + "</span></a>");
+            if (Can(Areas.Edit))
+            {
+                var days = SettingsPage.UnseenDays();
+                var n = Db.Scalar(@"SELECT (SELECT COUNT(*) FROM dbo.Asset WHERE LastSeen < @Before) +
+       (SELECT COUNT(*) FROM dbo.AssetMonitor WHERE ISNULL(IsInternal, 0) = 0 AND LastSeen < @Before)", "@Before", DateTime.Today.AddDays(-days));
+                h.Append("<a class=\"card\" href=\"Unseen.aspx\"><b>Unseen Devices</b><span>" + H.Enc(n) + " not seen by the scan for " + days + (days == 1 ? " day" : " days") + " or more: check them and delete any that have gone</span></a>");
+            }
             if (Can(Areas.Admin)) h.Append("<a class=\"card\" href=\"Settings.aspx\"><b>Scan Settings</b><span>Networks, ports, timings and how long data is kept (config.json)</span></a>");
             h.Append("</div>");
         }
@@ -92,14 +99,19 @@ FROM dbo.Asset;").Rows[0];
             return list;
         }
 
-        public static string Bar(string action, List<string> types, string type, string status, string search, string extra)
+        public static string Bar(string action, List<string> types, string type, string status, string search, string extra, bool showStatus = true)
         {
             var h = new StringBuilder("<form class=\"filters\" method=\"get\" action=\"" + action + "\">");
             h.Append("<label>Type <select name=\"type\" class=\"auto\"><option value=\"\">All types</option>");
             foreach (var t in types) h.Append("<option" + (t == type ? " selected" : "") + ">" + H.Enc(t) + "</option>");
-            h.Append("</select></label><label>Status <select name=\"status\" class=\"auto\">");
-            foreach (var s in new[] { "All", "Online", "Offline" }) h.Append("<option" + (s == status ? " selected" : "") + ">" + s + "</option>");
-            h.Append("</select></label><label>Search <input type=\"search\" name=\"q\" value=\"" + H.Attr(search) + "\" placeholder=\"Name, IP, MAC, serial, model...\"></label>");
+            h.Append("</select></label>");
+            if (showStatus)
+            {
+                h.Append("<label>Status <select name=\"status\" class=\"auto\">");
+                foreach (var s in new[] { "All", "Online", "Offline" }) h.Append("<option" + (s == status ? " selected" : "") + ">" + s + "</option>");
+                h.Append("</select></label>");
+            }
+            h.Append("<label>Search <input type=\"search\" name=\"q\" value=\"" + H.Attr(search) + "\" placeholder=\"Name, IP, MAC, serial, model...\"></label>");
             h.Append("<button type=\"submit\">Show</button>" + extra + "</form>");
             return h.ToString();
         }
@@ -107,10 +119,14 @@ FROM dbo.Asset;").Rows[0];
         public static string NormaliseStatus(string s) { return s == "Online" || s == "Offline" ? s : "All"; }
     }
 
+    // Asset Inventory, and the base of Unseen Devices (the same list and buttons, only devices not seen for UnseenDays days)
     public class InventoryPage : AuditPage
     {
         protected override string PageTitle { get { return "Asset Inventory"; } }
         protected override string RequiredArea { get { return Areas.Inventory; } }
+        protected virtual string Self { get { return "Inventory.aspx"; } }
+        // Unseen Devices: only devices (and monitors) last seen this many days ago or more; 0 = everything
+        protected virtual int UnseenDays { get { return 0; } }
 
         const string Sql = @"
 WITH Inv AS (
@@ -134,7 +150,8 @@ WITH Inv AS (
     WHERE ISNULL(m.IsInternal, 0) = 0
 )
 SELECT * FROM Inv
-WHERE (@Type = N'' OR DeviceType = @Type)
+WHERE (@Unseen = 0 OR LastSeen < @Before)
+  AND (@Type = N'' OR DeviceType = @Type)
   AND (@Status = N'All' OR (@Status = N'Online' AND Status IN (N'Online', N'Connected')) OR (@Status = N'Offline' AND Status IN (N'Offline', N'Not connected')))
   AND (@Search = N'' OR Device LIKE N'%' + @Search + N'%' OR IPAddress LIKE @Search + N'%' OR AdditionalIPs LIKE N'%' + @Search + N'%'
        OR SerialNumber LIKE N'%' + @Search + N'%' OR Model LIKE N'%' + @Search + N'%' OR Make LIKE N'%' + @Search + N'%'
@@ -154,7 +171,7 @@ ORDER BY DeviceType, Device, Model;";
         // The filters to go back to after a change
         string BackTo()
         {
-            return "Inventory.aspx?type=" + H.Url(Request.Form["type"]) + "&status=" + H.Url(Filters.NormaliseStatus(Request.Form["status"] ?? "")) +
+            return Self + "?type=" + H.Url(Request.Form["type"]) + "&status=" + H.Url(Filters.NormaliseStatus(Request.Form["status"] ?? "")) +
                    "&q=" + H.Url(Request.Form["q"]);
         }
 
@@ -226,19 +243,26 @@ ORDER BY DeviceType, Device, Model;";
                     }
                 }
             }
+            var unseen = UnseenDays;
+            var before = DateTime.Today.AddDays(-unseen);   // not seen since before this day
             var type = Request.HttpMethod == "POST" ? (Request.Form["type"] ?? "") : Q("type");
-            var status = Filters.NormaliseStatus(Request.HttpMethod == "POST" ? (Request.Form["status"] ?? "") : Q("status"));
+            var status = unseen > 0 ? "All" : Filters.NormaliseStatus(Request.HttpMethod == "POST" ? (Request.Form["status"] ?? "") : Q("status"));
             var search = Request.HttpMethod == "POST" ? (Request.Form["q"] ?? "") : Q("q");
-            var t = Db.Query(Sql, "@Type", type, "@Status", status, "@Search", search);
+            var t = Db.Query(Sql, "@Unseen", unseen > 0 ? 1 : 0, "@Before", before, "@Type", type, "@Status", status, "@Search", search);
             if (Q("export") == "csv")
             {
-                SendCsv("Asset Inventory " + DateTime.Now.ToString("yyyy-MM-dd") + ".csv", t, new[] {
+                SendCsv(PageTitle + " " + DateTime.Now.ToString("yyyy-MM-dd") + ".csv", t, new[] {
                     "DeviceType", "Device", "SubLine", "Make", "Model", "SerialNumber", "Firmware", "FirmwareDate", "OperatingSystem", "OSVersion",
                     "IPAddress", "AdditionalIPs", "MACAddress", "UserName", "AssetTag", "Location", "AssignedTo", "Status", "FirstSeen", "LastSeen" });
                 return;
             }
-            var csvLink = "Inventory.aspx?type=" + H.Url(type) + "&status=" + H.Url(status) + "&q=" + H.Url(search) + "&export=csv";
-            h.Append(Filters.Bar("Inventory.aspx", Filters.DeviceTypes(true), type, status, search, "<a class=\"button\" href=\"" + H.Attr(csvLink) + "\">Download CSV</a>"));
+            if (unseen > 0)
+                h.Append("<p>Devices and monitors the scan has not seen for " + unseen + (unseen == 1 ? " day" : " days") + " or more (last seen before " + H.Day(before) + "). " +
+                         "Check each one: if it has gone for good, delete it with the bin; if it is still in use, it shows again here until a scan finds it. " +
+                         "Nothing is deleted automatically. The number of days is <code>UnseenDays</code>" +
+                         (Can(Areas.Admin) ? " on the <a href=\"Settings.aspx\">Scan Settings</a> page." : " in the scan settings.") + "</p>");
+            var csvLink = Self + "?type=" + H.Url(type) + "&status=" + H.Url(status) + "&q=" + H.Url(search) + "&export=csv";
+            h.Append(Filters.Bar(Self, Filters.DeviceTypes(true), type, status, search, "<a class=\"button\" href=\"" + H.Attr(csvLink) + "\">Download CSV</a>", unseen == 0));
             if (editError != null) h.Append("<p class=\"msg bad\">" + H.Enc(editError) + "</p>");
             int savedId;
             if (int.TryParse(Q("saved"), out savedId))
@@ -262,16 +286,20 @@ ORDER BY DeviceType, Device, Model;";
                 }
             }
             h.Append("<p class=\"count\">" + t.Rows.Count + " items</p>");
-            if (t.Rows.Count == 0) { h.Append("<p>No devices match.</p>"); return; }
+            if (t.Rows.Count == 0)
+            {
+                h.Append(unseen > 0 && type == "" && search == "" ? "<p>Every device has been seen by the scan in the last " + (unseen == 1 ? "day" : unseen + " days") + ".</p>" : "<p>No devices match.</p>");
+                return;
+            }
 
             if (canEdit)
             {
                 // One form for the whole table; the pen puts the row's text boxes in it (site.js)
-                h.Append("<form id=\"fedit\" method=\"post\" action=\"Inventory.aspx\"><input type=\"hidden\" name=\"token\" value=\"" + FormToken() + "\">");
+                h.Append("<form id=\"fedit\" method=\"post\" action=\"" + Self + "\"><input type=\"hidden\" name=\"token\" value=\"" + FormToken() + "\">");
                 h.Append("<input type=\"hidden\" name=\"id\" value=\"\"><input type=\"hidden\" name=\"type\" value=\"" + H.Attr(type) + "\">");
                 h.Append("<input type=\"hidden\" name=\"status\" value=\"" + H.Attr(status) + "\"><input type=\"hidden\" name=\"q\" value=\"" + H.Attr(search) + "\"></form>");
                 // Delete: each row's bin button sends this form with the device's ID (after a confirm, site.js)
-                h.Append("<form id=\"fdel\" method=\"post\" action=\"Inventory.aspx\"><input type=\"hidden\" name=\"token\" value=\"" + FormToken() + "\">");
+                h.Append("<form id=\"fdel\" method=\"post\" action=\"" + Self + "\"><input type=\"hidden\" name=\"token\" value=\"" + FormToken() + "\">");
                 h.Append("<input type=\"hidden\" name=\"type\" value=\"" + H.Attr(type) + "\"><input type=\"hidden\" name=\"status\" value=\"" + H.Attr(status) + "\">");
                 h.Append("<input type=\"hidden\" name=\"q\" value=\"" + H.Attr(search) + "\"></form>");
             }
@@ -311,7 +339,9 @@ ORDER BY DeviceType, Device, Model;";
                 h.Append(EditCell(editable, "", "AssetTag", r["AssetTag"], H.Enc(r["AssetTag"]), null,
                          (H.IsNull(r["Location"]) ? "" : "<br><small>" + H.Enc(r["Location"]) + "</small>") +
                          (H.IsNull(r["AssignedTo"]) ? "" : "<br><small>" + H.Enc(r["AssignedTo"]) + "</small>")));
-                h.Append("<td>" + H.Status(r["Status"]) + "<br><small>Last seen " + H.Date(r["LastSeen"]) + "<br>First seen " + H.Day(r["FirstSeen"]) + "</small></td>");
+                h.Append("<td>" + H.Status(r["Status"]) + "<br><small>Last seen " + H.Date(r["LastSeen"]) +
+                         (unseen > 0 && !H.IsNull(r["LastSeen"]) ? " (" + (int)(DateTime.Today - ((DateTime)r["LastSeen"]).Date).TotalDays + " days ago)" : "") +
+                         "<br>First seen " + H.Day(r["FirstSeen"]) + "</small></td>");
                 if (canEdit)
                 {
                     h.Append("<td class=\"act\">");
@@ -364,6 +394,16 @@ ORDER BY DeviceType, Device, Model;";
             return "<td data-f=\"" + field + "\" data-v=\"" + H.Attr(value) + "\" data-max=\"" + max + "\"" +
                    (H.IsNull(placeholder) ? "" : " data-ph=\"" + H.Attr(placeholder) + "\"") + ">" + v + extra + "</td>";
         }
+    }
+
+    // Devices and monitors not seen by the scan for UnseenDays days (config.json): the Asset Inventory list and buttons, for Device Edit
+    public class UnseenPage : InventoryPage
+    {
+        int days = -1;
+        protected override string PageTitle { get { return "Unseen Devices"; } }
+        protected override string RequiredArea { get { return Areas.Edit; } }
+        protected override string Self { get { return "Unseen.aspx"; } }
+        protected override int UnseenDays { get { if (days < 0) days = SettingsPage.UnseenDays(); return days; } }
     }
 
     public class HardwarePage : AuditPage

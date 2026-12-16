@@ -97,7 +97,7 @@ namespace AssetWeb
                 case Inventory: return "Full asset register";
                 case Hardware: return "Hardware and installed software";
                 case Activity: return "When devices were on, off and logged on to";
-                case Edit: return "Correct make, model, serial, firmware and asset tag; delete devices; approve and rescan unknown devices";
+                case Edit: return "Correct make, model, serial, firmware and asset tag; delete devices; list devices not seen for a long time; approve and rescan unknown devices";
                 case Firewall: return "Firewall health, licences, services and VPN";
                 case Wifi: return "Wi-Fi access points and radios";
                 case Unknown: return "Devices that cannot be identified";
@@ -315,6 +315,7 @@ namespace AssetWeb
                 sb.Append(NavLink("Firewall.aspx", "Firewall", Areas.Firewall));
                 sb.Append(NavLink("Wifi.aspx", "Wi-Fi", Areas.Wifi));
                 sb.Append(NavLink("Unknown.aspx", "Unknown Devices", Areas.Unknown));
+                sb.Append(NavLink("Unseen.aspx", "Unseen Devices", Areas.Edit));
                 sb.Append(NavLink("Access.aspx", "Access", Areas.Admin));
                 sb.Append(NavLink("Settings.aspx", "Settings", Areas.Admin));
             }

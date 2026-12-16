@@ -60,5 +60,6 @@
     "CsvFolder":  "Exports",
     "KeepLogDays":  7,
     "BackupFolder":  "dbBackups",
-    "KeepBackupDays":  7
+    "KeepBackupDays":  7,
+    "UnseenDays":  90
 }

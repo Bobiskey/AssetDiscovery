@@ -19,6 +19,7 @@ These show the web site with made-up example data.
 | ![Installed Software](images/5-installed-software.png) Installed Software | ![Firewall](images/6-firewall.png) Firewall |
 | ![Wi-Fi Access Points](images/7-wifi.png) Wi-Fi Access Points | ![Unknown Devices](images/8-unknown-devices.png) Unknown Devices |
 | ![Manage Access](images/9-manage-access.png) Manage Access | ![Scan Settings](images/10-scan-settings.png) Scan Settings |
+| ![Unseen Devices](images/11-unseen-devices.png) Unseen Devices | |
 
 ## Install
 
@@ -52,6 +53,7 @@ To only run the checks: `.\AssetDiscoveryInstall.ps1 -CheckOnly`
 - **The account the daily scan runs as.** Use a domain service account that is a local administrator on your Windows machines, so they can be read in detail.
 - **The time of the daily scan.** Daytime is best, when PCs are on.
 - **How many days to keep log files and CSV exports** (default 7). Older ones are deleted every day; 0 keeps everything.
+- **How many days a device can go unseen** before it is listed on the Unseen Devices page (default 90).
 - **How many days to keep database backups** (default 7). Only asked when SQL Server is on this machine.
 - **The web site:** its name, port (default 8080), and the site administrator.
 - **The report server URL and folder**, if you want the reports.
@@ -85,6 +87,7 @@ Run the installer again at any time to change answers, or after moving the folde
   - **Device Edit** lets people:
     - correct make, model, serial number, firmware and asset tag on Asset Inventory;
     - **delete** a device that has gone for good, or a monitor no longer used, with the bin at the end of its row. They are asked first. Its history goes with it, and the deletion is recorded in `dbo.AssetDeleted` with who did it. A device still on the network comes back as new at the next scan;
+    - see **Unseen Devices**: the devices and monitors the scan has not seen for `UnseenDays` days (default 90), with the same pen, save and bin as Asset Inventory, to tidy up what has gone. Nothing is deleted automatically;
     - approve unknown devices;
     - **Rescan** a device on Unknown Devices, for example after you enable SNMP or WMI on it. The scan of that device alone starts within a minute, as the scan account, and its result shows under the device.
   - **Manage access** lets people give others access, on the Access page, and change the scan settings (`config.json`) on the Scan Settings page.
@@ -145,6 +148,7 @@ Set by the installer:
 - `Database`
 - `KeepLogDays`: days to keep log files and CSV / JSON exports (0 keeps everything)
 - `KeepBackupDays`: days to keep database backups (0 keeps them all; the newest is always kept)
+- `UnseenDays`: days without being seen before a device is listed on Unseen Devices (default 90)
 - `BackupFolder`: where backups go (`dbBackups`)
 
 Other settings you can change:

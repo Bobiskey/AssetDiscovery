@@ -43,7 +43,7 @@ namespace AssetWeb
             new Setting("Networks", "ExcludeTargets", KTargets, "Addresses never scanned, in the same forms. Can be empty."),
             new Setting("Networks", "ArpRouters", KIps, "Routers or firewalls whose ARP table (read over SNMP) gives MAC addresses for networks this server is not on. Empty = this server's default gateway."),
 
-            new Setting("Scan speed", "MaxPerNetwork", KInt, "Addresses scanned at once in each network. The networks are scanned side by side. 0 = no limit per network.").Range(0, 1024, 10),
+            new Setting("Scan speed", "MaxPerNetwork", KInt, "Addresses scanned at once in each network. The networks are scanned side by side. 0 = no limit per network.").Range(0, 1024, 20),
             new Setting("Scan speed", "Threads", KInt, "Most addresses scanned at once across all networks.").Range(1, 1024, 128),
             new Setting("Scan speed", "PingTimeoutMs", KInt, "Milliseconds to wait for a ping reply.").Range(100, 60000, 1000),
             new Setting("Scan speed", "TcpTimeoutMs", KInt, "Milliseconds to wait when trying each port.").Range(100, 60000, 800),
@@ -68,6 +68,7 @@ namespace AssetWeb
             new Setting("Keeping data", "KeepHistoryDays", KInt, "Days of power events and drive-space history kept in the database.").Range(1, 36500, 730),
             new Setting("Keeping data", "KeepLogDays", KInt, "Days to keep log files and CSV exports. Older ones are deleted by the clean-up task at 06:00. 0 keeps everything.").Range(0, 3650, 7),
             new Setting("Keeping data", "KeepBackupDays", KInt, "Days to keep database backups. The newest is always kept. 0 keeps all.").Range(0, 3650, 7),
+            new Setting("Keeping data", "UnseenDays", KInt, "Days without being seen by the scan before a device is listed on the Unseen Devices page, to check and delete if it has gone. Nothing is deleted automatically.").Range(1, 3650, 90),
 
             new Setting("Files and database", "SqlServer", KFixed, "SQL Server the scan saves to."),
             new Setting("Files and database", "Database", KFixed, "Database the scan saves to."),
@@ -373,6 +374,22 @@ namespace AssetWeb
         }
 
         // ---------------------------------------------------------------- config.json
+
+        // UnseenDays from config.json, for the Unseen Devices page: 90 if it is missing, unreadable or out of range
+        public static int UnseenDays()
+        {
+            try
+            {
+                string version;
+                object v;
+                long n;
+                if (ReadConfig(out version).TryGetValue("UnseenDays", out v) && v != null &&
+                    long.TryParse(Convert.ToString(v, CultureInfo.InvariantCulture), NumberStyles.Integer, CultureInfo.InvariantCulture, out n) && n >= 1 && n <= 3650)
+                    return (int)n;
+            }
+            catch { }
+            return 90;
+        }
 
         static Dictionary<string, object> ReadConfig(out string version)
         {
