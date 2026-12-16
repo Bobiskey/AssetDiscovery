@@ -9,7 +9,7 @@
     "Database":  "AssetInventory",
     "SqlCredentialFile":  "",
     "Threads":  128,
-    "MaxPerNetwork":  10,
+    "MaxPerNetwork":  20,
     "PingTimeoutMs":  1000,
     "TcpTimeoutMs":  800,
     "TcpPorts":  [

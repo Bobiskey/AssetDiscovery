@@ -48,7 +48,7 @@ namespace AssetWeb
             new Setting("Scan speed", "PingTimeoutMs", KInt, "Milliseconds to wait for a ping reply.").Range(100, 60000, 1000),
             new Setting("Scan speed", "TcpTimeoutMs", KInt, "Milliseconds to wait when trying each port.").Range(100, 60000, 800),
             new Setting("Scan speed", "TcpPorts", KPorts, "Ports tried on each device, to detect and classify it. Separate with commas."),
-            new Setting("Scan speed", "HostTimeoutSec", KInt, "Seconds before a device that is taking too long is skipped for this scan (it is not marked offline).").Range(30, 86400, 900),
+            new Setting("Scan speed", "HostTimeoutSec", KInt, "Seconds before a device that is taking too long is stopped (it is not marked offline). A Windows machine keeps the parts already saved (core details, then memory, disks and monitors).").Range(30, 86400, 900),
 
             new Setting("Device names", "EnableDns", KBool, "Look names up by asking DNS servers directly. Off: only the normal Windows lookup.").Def(true),
             new Setting("Device names", "DnsServers", KIps, "DNS servers to ask, after this server's own DNS servers. One per line."),

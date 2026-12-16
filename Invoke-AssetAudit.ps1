@@ -1252,6 +1252,82 @@ $HostScan = {
         $s = New-CimSession @p
         $notes = @()
         $memory = $null; $memArray = $null; $disks = $null; $volumes = $null; $monitors = $null; $software = $null; $events = $null
+        $users = @(); $lastUser = $null
+        # Builds the result from whatever has been read so far (used for stage one below, and at the end)
+        $build = {
+            $nic = $nics | Where-Object { @($_.IPAddress) -contains $IP } | Select-Object -First 1
+            if (-not $nic) { $nic = $nics | Where-Object { $_.MACAddress } | Select-Object -First 1 }
+
+            $chassis   = @($enc | ForEach-Object { $_.ChassisTypes } | Where-Object { $null -ne $_ })
+            $isVirtual = ("$($cs.Manufacturer) $($cs.Model)" -match 'virtual|vmware|kvm|qemu|xen|hvm|parallels|bochs|amazon ec2|google compute')
+            $isLaptop  = [bool]($chassis | Where-Object { $_ -in 8, 9, 10, 11, 12, 14, 18, 21, 30, 31, 32 })
+            switch ([int]$os.ProductType) {
+                2       { $type = 'Server' }      # Domain controller
+                3       { $type = 'Server' }
+                default { if ($isLaptop) { $type = 'Laptop' } else { $type = 'Desktop' } }
+            }
+    
+            $serial = "$($bios.SerialNumber)".Trim()
+            if (-not $serial) { $serial = ($enc | Select-Object -First 1).SerialNumber }
+    
+            $diskTotal = $null; $diskFree = $null
+            if ($volumes) {
+                $diskTotal = [math]::Round((($volumes | Measure-Object -Property SizeGB -Sum).Sum), 2)
+                $diskFree  = [math]::Round((($volumes | Measure-Object -Property FreeGB -Sum).Sum), 2)
+            }
+            $slotsTotal = $null; $maxGB = $null
+            if ($memArray) {
+                $slotsTotal = [int](($memArray | Measure-Object -Property MemoryDevices -Sum).Sum)
+                $maxKB = [double](($memArray | Measure-Object -Property MaxCapacity -Sum).Sum)
+                if ($maxKB -gt 0) { $maxGB = [math]::Round($maxKB / 1MB, 2) }
+                if ($slotsTotal -le 0) { $slotsTotal = $null }
+            }
+            $biosDate = $null
+            if ($bios.ReleaseDate) { try { $biosDate = ([datetime]$bios.ReleaseDate).ToString('yyyy-MM-dd') } catch { } }
+    
+            return @{
+                Name                  = $cs.Name
+                Domain                = $cs.Domain
+                Manufacturer          = "$($cs.Manufacturer)".Trim()
+                Model                 = "$($cs.Model)".Trim()
+                Serial                = "$serial".Trim()
+                SystemUUID            = if ($prod) { Get-Text $prod.UUID 64 } else { $null }
+                OS                    = "$($os.Caption)".Trim()
+                OSVersion             = $os.Version
+                OSArchitecture        = Get-Text $os.OSArchitecture 20
+                OSInstallDate         = Format-When $os.InstallDate
+                LastBoot              = Format-When $os.LastBootUpTime
+                User                  = if ($users.Count -gt 0) { Get-Text ($users -join '; ') } else { $null }
+                LastUser              = $lastUser
+                CPU                   = (($cpu | Select-Object -First 1).Name -replace '\s+', ' ').Trim()
+                CPUCores              = [int](($cpu | Measure-Object -Property NumberOfCores -Sum).Sum)
+                CPULogicalProcessors  = [int](($cpu | Measure-Object -Property NumberOfLogicalProcessors -Sum).Sum)
+                RAMGB                 = [math]::Round([double]$cs.TotalPhysicalMemory / 1GB, 2)
+                MemorySlotsTotal      = $slotsTotal
+                MemorySlotsUsed       = if ($memory) { @($memory).Count } else { $null }
+                MaxMemoryGB           = $maxGB
+                DiskTotalGB           = $diskTotal
+                DiskFreeGB            = $diskFree
+                MonitorCount          = if ($null -ne $monitors) { @($monitors | Where-Object { -not $_.IsInternal }).Count } else { $null }
+                BiosVersion           = Get-Text ("$($bios.SMBIOSBIOSVersion)", "$($bios.Name)" | Where-Object { $_ } | Select-Object -First 1)
+                BiosReleaseDate       = $biosDate
+                BaseBoardManufacturer = if ($board) { Get-Text $board.Manufacturer } else { $null }
+                BaseBoardProduct      = if ($board) { Get-Text $board.Product } else { $null }
+                BaseBoardSerial       = if ($board) { Get-Text $board.SerialNumber 128 } else { $null }
+                MAC                   = if ($nic) { $nic.MACAddress } else { $null }
+                OwnIPs                = @(foreach ($n in $nics) { @($n.IPAddress | Where-Object { $_ -match '^\d+\.\d+\.\d+\.\d+$' }) })
+                AllIPs                = $allIPs
+                IsVirtual             = $isVirtual
+                DeviceType            = $type
+                Memory                = $memory
+                Disks                 = $disks
+                Volumes               = $volumes
+                Monitors              = $monitors
+                Software              = $software
+                PowerEvents           = $events
+                Notes                 = ($notes -join ' | ')
+            }
+        }
         try {
             $q  = @{ CimSession = $s; ErrorAction = 'Stop'; OperationTimeoutSec = $TimeoutSec }
             $qs = @{ CimSession = $s; ErrorAction = 'SilentlyContinue'; OperationTimeoutSec = $TimeoutSec }
@@ -1271,16 +1347,32 @@ $HostScan = {
                 return @{ WrongHost = $true; AllIPs = $allIPs }
             }
 
-            # Each extra is optional: if one fails, the rest still get saved
+            # The read is in three phases. Phases 1 and 2 are handed to the main script as soon as they are read, and it
+            # saves each to the database straight away; phase 3 comes back as this job's result. A machine that is
+            # switched off or hangs part-way keeps whatever phases were already saved.
+            $handOver = {
+                param([int]$Phase)
+                if (-not $Opt.Phases) { return }
+                $snap = $r.Clone(); $snap.Wmi = (& $build); $snap.WmiError = $null; $snap.Methods = @($r.Methods) + 'WMI'
+                $Opt.Phases[$IP] = @{ Phase = $Phase; R = $snap }
+            }
+
+            # Phase 1: core details (the queries above, now known to be this machine's) and who is logged on
             $users = @(); $lastUser = $null
             try { $users = Get-LoggedOnUsers $q $s $cs.UserName } catch { if ($cs.UserName) { $users = @("$($cs.UserName)") } }
             if ($users.Count -gt 0) { $lastUser = $users[0] }
             else { try { $lastUser = Get-LastLogonUser $s $TimeoutSec } catch { } }
+            & $handOver 1
+
+            # Phase 2: memory, disks, drives and monitors. Each is optional: if one fails, the rest still get saved.
             try { $memory   = Get-MemoryModules $q } catch { $notes += "memory: $($_.Exception.Message)" }
             try { $memArray = @(Get-CimInstance @q -ClassName Win32_PhysicalMemoryArray | Where-Object { $_.Use -eq 3 -or $null -eq $_.Use }) } catch { }
             try { $disks    = Get-PhysicalDisks $q $s } catch { $notes += "disks: $($_.Exception.Message)" }
             try { $volumes  = Get-Volumes $q } catch { $notes += "drives: $($_.Exception.Message)" }
             try { $monitors = Get-Monitors $q } catch { $notes += "monitors: $($_.Exception.Message)" }
+            & $handOver 2
+
+            # Phase 3 (the slow ones): installed software and the event log. Saved when the job returns.
             if ($Opt.EnableSoftware) {
                 try { $software = Get-Software $s ("$($os.OSArchitecture)" -match '64') $TimeoutSec } catch { $notes += "software: $($_.Exception.Message)" }
             }
@@ -1289,78 +1381,7 @@ $HostScan = {
             }
         }
         finally { Remove-CimSession -CimSession $s -ErrorAction SilentlyContinue }
-
-        $nic = $nics | Where-Object { @($_.IPAddress) -contains $IP } | Select-Object -First 1
-        if (-not $nic) { $nic = $nics | Where-Object { $_.MACAddress } | Select-Object -First 1 }
-
-        $chassis   = @($enc | ForEach-Object { $_.ChassisTypes } | Where-Object { $null -ne $_ })
-        $isVirtual = ("$($cs.Manufacturer) $($cs.Model)" -match 'virtual|vmware|kvm|qemu|xen|hvm|parallels|bochs|amazon ec2|google compute')
-        $isLaptop  = [bool]($chassis | Where-Object { $_ -in 8, 9, 10, 11, 12, 14, 18, 21, 30, 31, 32 })
-        switch ([int]$os.ProductType) {
-            2       { $type = 'Server' }      # Domain controller
-            3       { $type = 'Server' }
-            default { if ($isLaptop) { $type = 'Laptop' } else { $type = 'Desktop' } }
-        }
-
-        $serial = "$($bios.SerialNumber)".Trim()
-        if (-not $serial) { $serial = ($enc | Select-Object -First 1).SerialNumber }
-
-        $diskTotal = $null; $diskFree = $null
-        if ($volumes) {
-            $diskTotal = [math]::Round((($volumes | Measure-Object -Property SizeGB -Sum).Sum), 2)
-            $diskFree  = [math]::Round((($volumes | Measure-Object -Property FreeGB -Sum).Sum), 2)
-        }
-        $slotsTotal = $null; $maxGB = $null
-        if ($memArray) {
-            $slotsTotal = [int](($memArray | Measure-Object -Property MemoryDevices -Sum).Sum)
-            $maxKB = [double](($memArray | Measure-Object -Property MaxCapacity -Sum).Sum)
-            if ($maxKB -gt 0) { $maxGB = [math]::Round($maxKB / 1MB, 2) }
-            if ($slotsTotal -le 0) { $slotsTotal = $null }
-        }
-        $biosDate = $null
-        if ($bios.ReleaseDate) { try { $biosDate = ([datetime]$bios.ReleaseDate).ToString('yyyy-MM-dd') } catch { } }
-
-        return @{
-            Name                  = $cs.Name
-            Domain                = $cs.Domain
-            Manufacturer          = "$($cs.Manufacturer)".Trim()
-            Model                 = "$($cs.Model)".Trim()
-            Serial                = "$serial".Trim()
-            SystemUUID            = if ($prod) { Get-Text $prod.UUID 64 } else { $null }
-            OS                    = "$($os.Caption)".Trim()
-            OSVersion             = $os.Version
-            OSArchitecture        = Get-Text $os.OSArchitecture 20
-            OSInstallDate         = Format-When $os.InstallDate
-            LastBoot              = Format-When $os.LastBootUpTime
-            User                  = if ($users.Count -gt 0) { Get-Text ($users -join '; ') } else { $null }
-            LastUser              = $lastUser
-            CPU                   = (($cpu | Select-Object -First 1).Name -replace '\s+', ' ').Trim()
-            CPUCores              = [int](($cpu | Measure-Object -Property NumberOfCores -Sum).Sum)
-            CPULogicalProcessors  = [int](($cpu | Measure-Object -Property NumberOfLogicalProcessors -Sum).Sum)
-            RAMGB                 = [math]::Round([double]$cs.TotalPhysicalMemory / 1GB, 2)
-            MemorySlotsTotal      = $slotsTotal
-            MemorySlotsUsed       = if ($memory) { @($memory).Count } else { $null }
-            MaxMemoryGB           = $maxGB
-            DiskTotalGB           = $diskTotal
-            DiskFreeGB            = $diskFree
-            MonitorCount          = if ($null -ne $monitors) { @($monitors | Where-Object { -not $_.IsInternal }).Count } else { $null }
-            BiosVersion           = Get-Text ("$($bios.SMBIOSBIOSVersion)", "$($bios.Name)" | Where-Object { $_ } | Select-Object -First 1)
-            BiosReleaseDate       = $biosDate
-            BaseBoardManufacturer = if ($board) { Get-Text $board.Manufacturer } else { $null }
-            BaseBoardProduct      = if ($board) { Get-Text $board.Product } else { $null }
-            BaseBoardSerial       = if ($board) { Get-Text $board.SerialNumber 128 } else { $null }
-            MAC                   = if ($nic) { $nic.MACAddress } else { $null }
-            AllIPs                = $allIPs
-            IsVirtual             = $isVirtual
-            DeviceType            = $type
-            Memory                = $memory
-            Disks                 = $disks
-            Volumes               = $volumes
-            Monitors              = $monitors
-            Software              = $software
-            PowerEvents           = $events
-            Notes                 = ($notes -join ' | ')
-        }
+        return (& $build)
     }
 
     # ---------- Scan this address ----------
@@ -1716,6 +1737,14 @@ foreach ($t in $Targets) {
 }
 $addresses = @($seen)
 if ($addresses.Count -eq 0) { throw 'The target list is empty after exclusions.' }
+
+# This site's addresses: this run's targets plus the networks in config.json, so a rescan of one address still knows
+# a machine's other addresses are on the network. Used to choose a machine's main address (see Add-LiveDevice).
+$siteIPs = New-Object 'System.Collections.Generic.HashSet[string]'
+foreach ($ip in $addresses) { [void]$siteIPs.Add($ip) }
+foreach ($t in @(@(Get-Setting 'Targets' @()) | ForEach-Object { "$_" -split '[,;\s]+' } | Where-Object { $_ })) {
+    try { foreach ($ip in (Expand-Target $t)) { [void]$siteIPs.Add($ip) } } catch { }
+}
 $limitText = if ($MaxPerNetwork -gt 0) { "$MaxPerNetwork at a time per network, $Threads at most overall" } else { "$Threads at a time" }
 Write-Log ("Scanning {0} addresses in: {1} ({2})" -f $addresses.Count, ($Targets -join ', '), $limitText)
 if ($MaxPerNetwork -gt 0) {
@@ -1759,6 +1788,7 @@ $options = @{
     EnableWmi = $EnableWmi; WmiCredential = $WmiCredential; WmiTimeoutSec = $WmiTimeoutSec
     EnableSoftware = $EnableSoftware; EnablePowerEvents = $EnablePower; PowerEventDays = $PowerEventDays
     EventTimeoutSec = $EventTimeoutSec
+    Phases = $(if ($NoDatabase) { $null } else { [hashtable]::Synchronized(@{}) })   # phases 1 and 2 of Windows machines still being read, by IP: saved as they arrive
     LocalIPs = $localIPs
 }
 
@@ -1981,26 +2011,38 @@ function Save-Asset($Asset) {
     return (Invoke-Db { Invoke-SqlProc (Get-Db) 'dbo.usp_UpsertAsset' $p }).Rows[0]
 }
 
-function Save-Device($Dev) {
+# Which detail lists each phase of a Windows machine's read saves (phase 1 is the main record only)
+$PhaseLists = @{ 1 = @(); 2 = @('Memory', 'Disks', 'Volumes', 'Monitors'); 3 = @('Software', 'PowerEvents') }
+function Get-PhaseLists([int]$From, [int]$To) { $l = @(); for ($p = [math]::Max(1, $From); $p -le $To; $p++) { $l += $PhaseLists[$p] }; return ,$l }
+$AllLists = @('Memory', 'Disks', 'Volumes', 'Monitors', 'Software', 'PowerEvents')
+
+# Saves a device: its main record, then the detail lists named in $Lists (others are left as they are in the database).
+# -Update: a later phase of a device already saved in this scan, so it is not counted again.
+function Save-Device($Dev, [string[]]$Lists = $AllLists, [switch]$Update) {
     $a = $Dev.Asset
     $row = Save-Asset $a
     $assetId = [int]$row.AssetId
-    if ([bool]$row.IsNew) { $script:newCount++ }
-    $script:saved++
+    if (-not $Update) {
+        if ([bool]$row.IsNew) { $script:newCount++ }
+        $script:saved++
+    }
     $d = $Dev.Detail
-    if ($d) {
+    if ($d -and $Lists.Count -gt 0) {
+        $json = @{}
+        foreach ($n in $AllLists) { $json[$n] = if ($Lists -contains $n) { ConvertTo-DetailJson $d[$n] } else { $null } }
         $res = Invoke-Db { Invoke-SqlProc (Get-Db) 'dbo.usp_SaveAssetDetail' ([ordered]@{
             AssetId        = $assetId
             ScanId         = $script:scanId
-            MemoryJson     = ConvertTo-DetailJson $d.Memory
-            DiskJson       = ConvertTo-DetailJson $d.Disks
-            VolumeJson     = ConvertTo-DetailJson $d.Volumes
-            MonitorJson    = ConvertTo-DetailJson $d.Monitors
-            SoftwareJson   = ConvertTo-DetailJson $d.Software
-            PowerEventJson = ConvertTo-DetailJson $d.PowerEvents
+            MemoryJson     = $json.Memory
+            DiskJson       = $json.Disks
+            VolumeJson     = $json.Volumes
+            MonitorJson    = $json.Monitors
+            SoftwareJson   = $json.Software
+            PowerEventJson = $json.PowerEvents
         }) }
         $script:events += [int]$res.Rows[0][0]
     }
+    if ($Update) { return }
     if ($Dev.Firewall) {
         $json = ConvertTo-Json -InputObject $Dev.Firewall -Depth 4 -Compress
         [void](Invoke-Db { Invoke-SqlProc (Get-Db) 'dbo.usp_SaveFirewall' ([ordered]@{ AssetId = $assetId; ScanId = $script:scanId; Json = $json }) })
@@ -2037,7 +2079,9 @@ $alive = New-Object 'System.Collections.Generic.List[object]'
 $final = New-Object 'System.Collections.Generic.List[object]'
 $byMachine = @{}
 $detailByIP = @{}
-function Add-LiveDevice($r) {
+# Adds a live device found at one address (the first time it is seen in this scan) and saves it with the lists named.
+# Returns the asset, and whether it was merged into a machine already seen at another address.
+function Add-LiveDevice($r, [string[]]$Lists = $AllLists) {
     $script:alive.Add($r)
     $dev = ConvertTo-Device $r
     $a = $dev.Asset
@@ -2052,13 +2096,69 @@ function Add-LiveDevice($r) {
         if ($script:scanId -and -not $script:dbFailed) {
             try { [void](Save-Asset $keep) } catch { $script:saveErrors++; Write-Log "Could not save $($keep.IPAddress) $($keep.Hostname): $($_.Exception.Message)" 'ERROR' }
         }
-        return
+        return @{ Asset = $keep; Merged = $true }
+    }
+    # A Windows machine with several addresses on this site's networks gets its lowest one as the main address from the
+    # very first save, whichever of its addresses answered first. Without this the main address flipped within a scan
+    # (saved as the higher one, then corrected by the merge above), logging two false changes each time.
+    if ($r.Wmi -and $r.Wmi.OwnIPs) {
+        $own = @(@($r.Wmi.OwnIPs) + @($a.IPAddress) | Where-Object { $_ -and $script:siteIPs.Contains($_) } |
+                 Select-Object -Unique | Sort-Object { ConvertTo-IPNumber $_ })
+        if ($own.Count -gt 1) { $a.IPAddress = $own[0]; $a.AdditionalIPs = ($own[1..($own.Count - 1)]) -join ',' }
     }
     if ($key) { $script:byMachine[$key] = $a }
     $script:final.Add($a)
     if ($NoDatabase) { $script:detailByIP[$a.IPAddress] = $dev }
     if ($script:scanId -and -not $script:dbFailed) {
-        try { Save-Device $dev } catch { $script:saveErrors++; Write-Log "Could not save $($a.IPAddress) $($a.Hostname): $($_.Exception.Message)" 'ERROR' }
+        try { Save-Device $dev $Lists } catch { $script:saveErrors++; Write-Log "Could not save $($a.IPAddress) $($a.Hostname): $($_.Exception.Message)" 'ERROR' }
+    }
+    return @{ Asset = $a; Merged = $false }
+}
+
+# A later phase of a device already added in this scan: replaces its record (keeping any addresses merged into it)
+# and saves the main record plus the lists named.
+function Update-LiveDevice($State, $r, [string[]]$Lists) {
+    if ($State.Merged) { return }   # its details are saved under the machine's main address
+    $dev = ConvertTo-Device $r
+    $old = $State.Asset; $a = $dev.Asset
+    $a.IPAddress = $old.IPAddress; $a.AdditionalIPs = $old.AdditionalIPs
+    $i = $script:final.IndexOf($old); if ($i -ge 0) { $script:final[$i] = $a }
+    foreach ($k in @($script:byMachine.Keys)) { if ([object]::ReferenceEquals($script:byMachine[$k], $old)) { $script:byMachine[$k] = $a } }
+    $State.Asset = $a
+    if ($script:scanId -and -not $script:dbFailed) {
+        try { Save-Device $dev $Lists -Update } catch { $script:saveErrors++; Write-Log "Could not save $($a.IPAddress) $($a.Hostname): $($_.Exception.Message)" 'ERROR' }
+    }
+}
+
+# Phases saved so far for each address still being read (Windows machines only): IP -> @{ Phase; Asset; Merged }
+$phaseState = @{}
+$phaseClosed = New-Object 'System.Collections.Generic.HashSet[string]'   # finished or timed out: later hand-overs are ignored
+
+# Saves a phase handed over by a job (phase 1 or 2). If an earlier phase was missed, its lists are saved now too.
+function Save-Phase([string]$IP, $Handover) {
+    if ($script:phaseClosed.Contains($IP)) { return }
+    $st = $script:phaseState[$IP]
+    $done = if ($st) { $st.Phase } else { 0 }
+    if ($Handover.Phase -le $done) { return }
+    $lists = Get-PhaseLists ($done + 1) $Handover.Phase
+    if (-not $st) {
+        $res = Add-LiveDevice ([pscustomobject]$Handover.R) $lists
+        $script:phaseState[$IP] = @{ Phase = $Handover.Phase; Asset = $res.Asset; Merged = $res.Merged }
+    } else {
+        Update-LiveDevice $st ([pscustomobject]$Handover.R) $lists
+        $st.Phase = $Handover.Phase
+    }
+}
+
+# Takes every hand-over waiting from the jobs and saves it
+function Save-WaitingPhases {
+    if (-not $options.Phases) { return }
+    $waiting = @{}
+    [System.Threading.Monitor]::Enter($options.Phases.SyncRoot)
+    try { foreach ($k in @($options.Phases.Keys)) { $waiting[$k] = $options.Phases[$k] }; $options.Phases.Clear() }
+    finally { [System.Threading.Monitor]::Exit($options.Phases.SyncRoot) }
+    foreach ($ip in $waiting.Keys) {
+        try { Save-Phase $ip $waiting[$ip] } catch { Write-Log "$($ip): could not save phase $($waiting[$ip].Phase): $($_.Exception.Message)" 'WARN' }
     }
 }
 
@@ -2092,6 +2192,9 @@ while (@($networks | Where-Object { $_.Queue.Count -gt 0 }).Count -gt 0 -or $run
         }
     }
 
+    # Phases 1 and 2 of Windows machines still being read go to the database as soon as they arrive
+    Save-WaitingPhases
+
     $finished = @($running | Where-Object { $_.Handle.IsCompleted })
     foreach ($j in $finished) {
         $out = @()
@@ -2100,12 +2203,19 @@ while (@($networks | Where-Object { $_.Queue.Count -gt 0 }).Count -gt 0 -or $run
             foreach ($e in $j.PS.Streams.Error) { Write-Log "$($j.IP): $e" 'WARN' }
         } catch { Write-Log "$($j.IP): $($_.Exception.Message)" 'WARN' }
         finally { $j.PS.Dispose() }
+        # The job's result has everything, so a hand-over still waiting for this address is not needed
+        [void]$phaseClosed.Add($j.IP)
+        if ($options.Phases) { $options.Phases.Remove($j.IP) }
+        $st = $phaseState[$j.IP]; $phaseState.Remove($j.IP)
         [void]$running.Remove($j)
         $j.Net.Running--
         $completed++
         foreach ($o in $out) {
             if ($o -and $o.Alive) {
-                try { Add-LiveDevice $o } catch { Write-Log "$($j.IP): could not process the result: $($_.Exception.Message)" 'WARN' }
+                try {
+                    if ($st) { Update-LiveDevice $st $o (Get-PhaseLists ($st.Phase + 1) 3) }   # phase 3 (and any phase missed)
+                    else { [void](Add-LiveDevice $o) }                                         # everything in one go
+                } catch { Write-Log "$($j.IP): could not process the result: $($_.Exception.Message)" 'WARN' }
             }
         }
     }
@@ -2113,12 +2223,26 @@ while (@($networks | Where-Object { $_.Queue.Count -gt 0 }).Count -gt 0 -or $run
     # Watchdog: a machine whose WMI hangs must not stall the whole scan
     $now = [DateTime]::UtcNow
     foreach ($j in @($running | Where-Object { ($now - $_.Started).TotalSeconds -gt $HostTimeoutSec })) {
-        Write-Log "$($j.IP): no answer after $HostTimeoutSec seconds - skipped this time." 'WARN'
         try { [void]$j.PS.BeginStop($null, $null) } catch { }
         [void]$timedOut.Add($j.IP)
         [void]$running.Remove($j)
         $j.Net.Running--
         $completed++
+        # Save any phase handed over just before the limit, then note on the device how far its read got
+        Save-WaitingPhases
+        [void]$phaseClosed.Add($j.IP)
+        $st = $phaseState[$j.IP]; $phaseState.Remove($j.IP)
+        if ($st) {
+            $what = if ($st.Phase -ge 2) { 'phases 1 and 2 (core details, memory, disks, drives, monitors)' } else { 'phase 1 (core details)' }
+            Write-Log "$($j.IP): no answer after $HostTimeoutSec seconds - $what had already been saved; the rest is skipped this time." 'WARN'
+            if (-not $st.Merged) {
+                $a = $st.Asset
+                $a.WmiStatus = "OK (partly: stopped after $HostTimeoutSec seconds, after phase $($st.Phase) of 3$(if ($a.WmiStatus -match '^OK \(partly: (.*)\)$') { ' | ' + $Matches[1] }))"
+                if ($a.WmiStatus.Length -gt 400) { $a.WmiStatus = $a.WmiStatus.Substring(0, 400) }
+                if ($scanId -and -not $dbFailed) { try { [void](Save-Asset $a) } catch { Write-Log "$($j.IP): could not save its status: $($_.Exception.Message)" 'WARN' } }
+            }
+        }
+        else { Write-Log "$($j.IP): no answer after $HostTimeoutSec seconds - skipped this time." 'WARN' }
     }
 
     Write-Progress -Activity 'Scanning network' -Status "$completed of $($addresses.Count) addresses" -PercentComplete ([int](100 * $completed / $addresses.Count))
@@ -2135,9 +2259,11 @@ try { $pool.Close(); $pool.Dispose() } catch { }
 Write-Log ("Found {0} live devices. Scan took {1:N0} seconds." -f $alive.Count, ((Get-Date) - $scriptStart).TotalSeconds)
 foreach ($net in $networks) { Write-Log ("  {0}: {1} addresses, at most {2} scanned at once." -f $net.Name, $net.Total, $net.Peak) }
 
-$inventoried = @($final | Where-Object { $_.InventoryCollected }).Count
+$cutShort    = @($final | Where-Object { $_.InventoryCollected -and "$($_.WmiStatus)" -like '*stopped after*' }).Count
+$inventoried = @($final | Where-Object { $_.InventoryCollected }).Count - $cutShort
 $wmiFailures = @($final | Where-Object { -not $_.InventoryCollected -and $_.WmiStatus })
 Write-Log "$inventoried Windows machines read in full over WMI."
+if ($cutShort -gt 0) { Write-Log "$cutShort Windows machines timed out part-way: the phases already read were saved, the rest was skipped (see log)." 'WARN' }
 if ($wmiFailures.Count -gt 0) {
     Write-Log "$($wmiFailures.Count) Windows-looking machines could not be read over WMI (see log for details)." 'WARN'
     foreach ($f in $wmiFailures) { Add-Content -LiteralPath $LogFile -Value "    WMI failed $($f.IPAddress) $($f.DnsName): $($f.WmiStatus)" }
